@@ -71,7 +71,9 @@ Two tests in `tests/test_pet_formulas.py` fail on purpose if PHI is changed.
 ## Data
 
 Paths as seen inside the `qgis` container (`./data` on the host is mounted at `/data`).
-All of them are defined in `src/configs/area.py`.
+The legacy data paths below are defined in `src/configs/area.py`. New runs keep
+downloads in `data/zeeland/pet-sources/` and prepared files in each run's `inputs/`
+folder.
 
 ```
 data/
@@ -112,13 +114,27 @@ on LGN2018, at 1 m, following the wiki pages for the Bowen ratio and NDVI maps
 
 ---
 
-## Running it
+## Generate and publish the Zeeland PET map
 
-Place the team's file at `data/zeeland/sources/wind/zeeland-wind.gpkg`. For a
-fresh data directory, set `KNMI_API_KEY` and `PET_LGN2018_URL` in the shell that
-runs Docker Compose. The LGN URL must return the original LGN2018 ZIP recorded
-in `src/configs/zeeland_pet_sources.json`. A matching archive already in the
-documented `sources/lgn2018` location is also accepted.
+From the repository root, copy `.env.example` to `.env` next to
+`docker-compose.yml`, or add these two entries to an existing `.env`.
+Git ignores the root `.env`. Use placeholders when sharing instructions.
+
+```dotenv
+KNMI_API_KEY=your_registered_knmi_open_data_key
+PET_LGN2018_URL=https://your-data-host.example/LGN2018.zip
+```
+
+- `KNMI_API_KEY` lets the QGIS container download the sky-view-factor tiles.
+  [KNMI Open Data API](https://developer.dataplatform.knmi.nl/open-data-api)
+- `PET_LGN2018_URL` is a direct URL to the original LGN2018 ZIP. Heatstress
+  checks the file against the SHA-256 in `qgis/src/configs/zeeland_pet_sources.json`.
+  You can leave the URL blank if the matching ZIP is in
+  `data/zeeland/sources/lgn2018/LGN2018.zip`.
+- Docker Compose passes both values to QGIS. PDOK and AHN use the URLs already
+  in the source inventory and require no API key.
+
+Place the team's wind file at `data/zeeland/sources/wind/zeeland-wind.gpkg`.
 
 **1. Calculate a run.** Generation checks the wind file, fetches missing data,
 and creates its input rasters and wind grid before calculating tiles. Try a
@@ -138,9 +154,10 @@ a replacement wind GeoPackage. The download cache lives in
 
 **2. Publish it in the app:**
 ```powershell
-docker compose run --rm qgis python3 /app/tools/publish_pet_map.py /data/zeeland-tiles/zeeland-1m/pet.vrt
+docker compose run --rm qgis python3 /app/tools/publish_pet_map.py /data/zeeland-tiles/pilot/pet.vrt
 docker compose up -d
 ```
+Use the `pet.vrt` from the directory you passed to `--out`.
 Existing sessions then stop accepting updates ("Calculation inputs changed"), on
 purpose: their trees were calculated on the previous map. See *Sessions* below.
 
@@ -149,6 +166,15 @@ purpose: their trees were calculated on the previous map. See *Sessions* below.
 docker exec qgis python3 /app/tools/compare_pet.py /data/zeeland-tiles/pilot/pet.vrt /data/zeeland-tiles/zeeland-1m/pet.vrt
 ```
 `"different_values": 0` means identical.
+
+### Follow the code
+
+- `qgis/tools/generate_pet_map.py` reads the command options and calls input
+  setup before calculating tiles.
+- `qgis/src/services/pet_input_setup.py` reuses verified files, downloads missing
+  files, and prepares the rasters and wind grid for that run.
+- `qgis/src/configs/zeeland_pet_sources.json` records the source files, their
+  checksums, and which area each raster tile covers.
 
 ---
 

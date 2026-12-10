@@ -60,6 +60,9 @@ def serve(files):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             calls.append(self.path)
+            if self.path == '/R_TEST.zip' and calls.count(self.path) == 1:
+                self.send_error(503)
+                return
             if self.path == '/SVF_rTEST.tif/url':
                 if self.headers.get('Authorization') != 'fixture-key':
                     self.send_error(401)
@@ -162,7 +165,8 @@ def test_pet_cli_fetches_verifies_and_resumes(tmp_path, monkeypatch):
         assert gdal.Open(str(out/'pet.vrt')).ReadAsArray().max() > 0
         bowen = gdal.Open(str(out/'inputs/bowen.tif'))
         assert np.unique(bowen.ReadAsArray()).tolist() == [bowen.GetRasterBand(1).GetNoDataValue(), 3.0]
-        assert calls.count('/LGN2018.zip') == calls.count('/R_TEST.zip') == 1
+        assert calls.count('/LGN2018.zip') == 1
+        assert calls.count('/R_TEST.zip') == 2  # one temporary failure, followed by a successful retry
         assert calls.count('/SVF_rTEST.tif/url') == calls.count('/SVF_rTEST.tif') == 2
 
         grid_time = (out/'inputs/wind-grid.geojson').stat().st_mtime_ns

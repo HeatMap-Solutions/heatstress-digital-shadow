@@ -44,15 +44,16 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def file_stamp(path):
+def verification_stamp(path, entry):
     stat = path.stat()
-    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+    return {'file': [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino],
+            'sha256': entry['sha256']}
 
 
 def cache_is_valid(path, entry, stamp_path):
     if not path.is_file() or path.stat().st_size != entry['bytes']:
         return False
-    stamp = {'file': file_stamp(path), 'sha256': entry['sha256']}
+    stamp = verification_stamp(path, entry)
     try:
         if json.loads(stamp_path.read_text()) == stamp:
             return True
@@ -64,50 +65,52 @@ def cache_is_valid(path, entry, stamp_path):
     return True
 
 
+def fetch_to_file(partial, entry, source, name):
+    """Stream one file, verify its bytes, and retry temporary connection failures."""
+    for attempt in range(3):
+        try:
+            print(f'Fetching {name}', flush=True)
+            digest = hashlib.sha256()
+            total = 0
+            with urlopen(source(), timeout=60) as response, partial.open('wb') as stream:
+                while chunk := response.read(CHUNK_SIZE):
+                    total += len(chunk)
+                    if total > entry['bytes']:
+                        raise ValueError(f'{name} exceeds the expected file size')
+                    stream.write(chunk)
+                    digest.update(chunk)
+            if total != entry['bytes']:
+                raise ConnectionError('Incomplete response')
+            if digest.hexdigest() != entry['sha256']:
+                raise ValueError(f'{name} differs from the pinned SHA-256 checksum')
+            return
+        except HTTPError as error:
+            transient = error.code in (408, 429) or 500 <= error.code < 600
+            if not transient or attempt == 2:
+                raise ValueError(f'Could not download {name} (HTTP {error.code})') from None
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            if attempt == 2:
+                raise ValueError(f'Could not download {name} ({type(error).__name__})') from None
+        time.sleep(2 ** attempt)
+
+
 def download(path, entry, source, label, *, existing=None):
     """Reuse verified bytes and only expose a completed file at its final path."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     stamp_path = path.with_suffix(path.suffix + '.verified.json')
     with lock_file(path.with_suffix(path.suffix + '.lock')):
         if cache_is_valid(path, entry, stamp_path):
             return path
         partial = path.with_suffix(path.suffix + '.partial')
         try:
+            copied = False
             if existing and existing.is_file() and existing.stat().st_size == entry['bytes']:
                 shutil.copyfile(existing, partial)
-                if sha256(partial) == entry['sha256']:
-                    partial.replace(path)
-                    stamp_path.write_text(json.dumps({'file': file_stamp(path), 'sha256': entry['sha256']}))
-                    return path
-
-            for attempt in range(3):
-                try:
-                    print(f'Fetching {label}: {path.name}', flush=True)
-                    digest = hashlib.sha256()
-                    total = 0
-                    with urlopen(source(), timeout=60) as response, partial.open('wb') as stream:
-                        while chunk := response.read(CHUNK_SIZE):
-                            total += len(chunk)
-                            if total > entry['bytes']:
-                                raise ValueError(f'{label}: {path.name} exceeds the expected file size')
-                            stream.write(chunk)
-                            digest.update(chunk)
-                    if total != entry['bytes']:
-                        raise ConnectionError('Incomplete response')
-                    if digest.hexdigest() != entry['sha256']:
-                        raise ValueError(f'{label}: {path.name} differs from the pinned SHA-256 checksum')
-                    partial.replace(path)
-                    stamp_path.write_text(json.dumps({'file': file_stamp(path), 'sha256': entry['sha256']}))
-                    return path
-                except HTTPError as error:
-                    transient = error.code in (408, 429) or 500 <= error.code < 600
-                    if not transient or attempt == 2:
-                        raise ValueError(f'{label}: could not download {path.name} (HTTP {error.code})') from None
-                except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
-                    if attempt == 2:
-                        raise ValueError(
-                            f'{label}: could not download {path.name} ({type(error).__name__})') from None
-                time.sleep(2 ** attempt)
+                copied = sha256(partial) == entry['sha256']
+            if not copied:
+                fetch_to_file(partial, entry, source, f'{label}: {path.name}')
+            partial.replace(path)
+            stamp_path.write_text(json.dumps(verification_stamp(path, entry)))
+            return path
         finally:
             partial.unlink(missing_ok=True)
 
@@ -115,14 +118,14 @@ def download(path, entry, source, label, *, existing=None):
 def lgn_url():
     url = os.environ.get('PET_LGN2018_URL')
     if not url:
-        raise ValueError('LGN2018: set PET_LGN2018_URL to a download URL for the pinned LGN2018.zip')
+        raise ValueError('LGN2018: set PET_LGN2018_URL in the root .env to a direct link to LGN2018.zip')
     return url
 
 
 def svf_url(filename):
     key = os.environ.get('KNMI_API_KEY')
     if not key:
-        raise ValueError(f'KNMI SVF_NL v3: set KNMI_API_KEY to download {filename}')
+        raise ValueError(f'KNMI SVF_NL v3: set KNMI_API_KEY in the root .env to download {filename}')
     request = Request(f'{KNMI_FILES}/{quote(filename, safe="")}/url', headers={'Authorization': key})
     with urlopen(request, timeout=60) as response:
         link = json.load(response).get('temporaryDownloadUrl')
@@ -192,19 +195,17 @@ def derive_land_use(lgn, bounds, bowen_path, vegetation_path):
     width, height = classes.RasterXSize, classes.RasterYSize
     options = ['TILED=YES', 'COMPRESS=DEFLATE', 'BIGTIFF=YES']
     driver = gdal.GetDriverByName('GTiff')
-    outputs = [driver.Create(str(path), width, height, 1, gdal.GDT_Float32, options)
-               for path in (bowen_path, vegetation_path)]
-    for output in outputs:
+    bowen = driver.Create(str(bowen_path), width, height, 1, gdal.GDT_Float32, options)
+    vegetation = driver.Create(str(vegetation_path), width, height, 1, gdal.GDT_Float32, options)
+    for output in (bowen, vegetation):
         output.SetGeoTransform(classes.GetGeoTransform())
         output.SetProjection(classes.GetProjection())
         output.GetRasterBand(1).SetNoDataValue(NODATA)
     for row in range(0, height, 256):
         block = classes.ReadAsArray(0, row, width, min(256, height - row))
         valid, paved = block > 0, np.isin(block, PAVED)
-        outputs[0].GetRasterBand(1).WriteArray(np.where(valid, np.where(paved, 3.0, 0.4), NODATA), 0, row)
-        outputs[1].GetRasterBand(1).WriteArray(np.where(valid, ~paved, NODATA), 0, row)
-    output = None
-    outputs.clear()
+        bowen.GetRasterBand(1).WriteArray(np.where(valid, np.where(paved, 3.0, 0.4), NODATA), 0, row)
+        vegetation.GetRasterBand(1).WriteArray(np.where(valid, ~paved, NODATA), 0, row)
 
 
 def run_inputs(folder, lgn):
