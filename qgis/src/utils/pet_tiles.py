@@ -13,6 +13,12 @@ TILE_OPTIONS = ['TILED=YES', 'COMPRESS=DEFLATE', 'PREDICTOR=3']
 OVERVIEW_LEVELS = [2, 4, 8, 16]
 
 
+def fill_band_nodata(band, distance):
+    """Interpolate a PET tile or scenario window without disk work files."""
+    if gdal.FillNodata(band, None, distance, 0, options=['TEMP_FILE_DRIVER=MEM']) != gdal.CE_None:
+        raise RuntimeError('Could not fill NoData in the PET raster')
+
+
 def build_overviews(tile):
     """Internal overviews per tile: GDAL uses them when the VRT is read zoomed out."""
     ds = gdal.Open(str(tile), gdal.GA_Update)

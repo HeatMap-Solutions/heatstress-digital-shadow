@@ -118,6 +118,13 @@ def baseline(prepared):
     return prepared/'pet-baseline.tif'
 
 
+def test_recalculation_interpolates_gaps_in_the_working_raster(prepared, baseline):
+    sun = read(prepared/INPUT_FILES['sun'])
+    result = read(baseline)
+    assert sun[399, 140] == PATCH_NODATA
+    assert np.isfinite(result[399, 140]) and result[399, 140] != PATCH_NODATA
+
+
 @pytest.fixture
 def session(prepared, baseline, tmp_path):
     sessions = tmp_path/'sessions'

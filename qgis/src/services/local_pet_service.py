@@ -18,13 +18,13 @@ from src.api.models.point import Point
 from src.services.raster_service import RasterService
 from src.services.scenario_grid import Bounds, ScenarioGrid
 from src.utils.update_qgis_project import update_pet_layer_in_project
-from src.utils.pet_tiles import build_overviews, build_vrt
+from src.utils.pet_tiles import build_overviews, build_vrt, fill_band_nodata
 from src.configs import area
 from src.services import pet_formulas as pf
 
 
 STATE_FILE = 'pet-scenario.json'
-ALGORITHM_VERSION = 1
+ALGORITHM_VERSION = 2
 # FillNoData searches 10 PET pixels; allow extra context for hillshade and
 # nearest-neighbour resampling. Regression tests compare buffered vs full runs.
 PROCESSING_BUFFER_METERS = 16
@@ -168,9 +168,8 @@ class LocalPETService:
         shade = pf.hillshade(paths['dsm'], bounds, layouts['sun'].transform[1])
         timings['hillshade'] = time.perf_counter()-stage
         stage = time.perf_counter()
-        raw, filled = str(directory/'pet.tif'), str(directory/'pet-filled.tif')
-        self._write_values(raw, pf.combine(sun_pet, values['shadow'], shade), template=paths['sun'])
-        raster.fill_nodata_gdal(raw, filled)
+        filled = str(directory/'pet-filled.tif')
+        self._write_filled_values(filled, pf.combine(sun_pet, values['shadow'], shade), template=paths['sun'])
         timings['combine_and_fill'] = time.perf_counter()-stage
         if RasterLayout.read(filled).bounds != bounds:
             raise RuntimeError('Calculated patch does not match the requested pixel grid')
@@ -312,8 +311,8 @@ class LocalPETService:
         return values
 
     @staticmethod
-    def _write_values(path, values, template):
-        """Write a numpy array (NaN = NoData) as a GeoTIFF on the pixel grid of `template`."""
+    def _write_filled_values(path, values, template):
+        """Interpolate gaps on the pixel grid of template and save the scenario raster."""
         source = gdal.Open(str(template))
         target = gdal.GetDriverByName('GTiff').Create(str(path), source.RasterXSize, source.RasterYSize,
                                                       1, gdal.GDT_Float32)
@@ -322,6 +321,7 @@ class LocalPETService:
         band = target.GetRasterBand(1)
         band.SetNoDataValue(PATCH_NODATA)
         band.WriteArray(np.where(np.isnan(values), PATCH_NODATA, values).astype('float32'))
+        fill_band_nodata(band, 10)
         target = source = None
 
     @staticmethod

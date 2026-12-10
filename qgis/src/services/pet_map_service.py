@@ -28,7 +28,7 @@ import warnings
 import numpy as np
 from osgeo import gdal, ogr, osr
 
-from src.utils.pet_tiles import TILE_OPTIONS, build_overviews, build_vrt
+from src.utils.pet_tiles import TILE_OPTIONS, build_overviews, build_vrt, fill_band_nodata
 from src.configs import area
 from src.services import pet_formulas as pf
 
@@ -175,7 +175,7 @@ def fill_nodata(values, bounds, resolution, distance_px):
     """gdal:fillnodata (as raster_service.fill_nodata_gdal), on an in-memory copy."""
     ds = to_gdal(values, bounds, resolution)
     band = ds.GetRasterBand(1)
-    gdal.FillNodata(band, None, distance_px, 0, options=['TEMP_FILE_DRIVER=MEM'])  # work files in memory, not in the (read-only) current folder
+    fill_band_nodata(band, distance_px)
     filled = band.ReadAsArray().astype('float32')
     filled[filled == NODATA] = np.nan
     return filled
