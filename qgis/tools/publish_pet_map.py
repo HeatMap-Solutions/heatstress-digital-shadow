@@ -17,23 +17,25 @@ from src.configs import area
 
 SERVER = area.SERVER
 STYLE = area.STYLE
+DEFAULT_STYLE = Path(__file__).resolve().parents[1]/'assets/zeeland-pet.qml'
 
 
 def main(vrt):
-    app = init_qgis()
     from qgis.core import QgsProject, QgsRasterLayer
 
     # Sessions copy this project two folders deeper and only fix './' paths,
     # so the layer must point at a VRT inside data/server itself.
+    SERVER.mkdir(parents=True, exist_ok=True)
     run = Path(vrt).resolve().parent
     tiles = sorted(p for p in (run/'tiles').glob('t_*.tif') if '.partial' not in p.name)
     served = build_vrt(SERVER/f'{run.name}.vrt', tiles)
     layer = QgsRasterLayer(str(served), 'pet-version-1')
     if not layer.isValid():
         raise SystemExit(f'QGIS cannot open {vrt}')
-    message, ok = layer.loadNamedStyle(str(STYLE))
+    style = STYLE if STYLE.is_file() else DEFAULT_STYLE
+    message, ok = layer.loadNamedStyle(str(style))
     if not ok:
-        raise SystemExit(f'Could not load {STYLE}: {message}')
+        raise SystemExit(f'Could not load {style}: {message}')
     project = QgsProject()
     project.addMapLayer(layer)
     project.setCrs(layer.crs())
@@ -48,5 +50,8 @@ def main(vrt):
 if __name__ == '__main__':
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    main(sys.argv[1])
-    
+    app = init_qgis()
+    try:
+        main(sys.argv[1])
+    finally:
+        app.exitQgis()

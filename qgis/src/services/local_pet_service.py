@@ -102,9 +102,11 @@ class LocalPETService:
         The 3x3 therefore always uses the same run as the map in the app.
         """
         run = area.RUNS/Path(baseline).stem
+        prepared = run/'inputs'
+        has_snapshot = (prepared/'ready.json').is_file()
         return {
-            'dsm': area.DSM,
-            'bowen': area.BOWEN,
+            'dsm': prepared/'dsm.vrt' if has_snapshot else area.DSM,
+            'bowen': prepared/'bowen.tif' if has_snapshot else area.BOWEN,
             'svf': run/'svf.vrt',
             'sun': run/'sun-partial.vrt',
             'shadow': run/'shadow-pet.vrt',
@@ -174,8 +176,12 @@ class LocalPETService:
             raise RuntimeError('Calculated patch does not match the requested pixel grid')
         return filled, timings
 
+    def _wind_grid_for(self, baseline):
+        prepared = area.RUNS/baseline.stem/'inputs'
+        return prepared/'wind-grid.geojson' if (prepared/'ready.json').is_file() else self.grid_path
+
     def _signature(self, baseline):
-        files = [*self.inputs.values(), self.grid_path, baseline]
+        files = [*self.inputs.values(), self._wind_grid_for(baseline), baseline]
         # Detect changed inputs without hashing hundreds of MB on every save.
         return {'algorithm': ALGORITHM_VERSION, 'files': {
             str(p): [p.stat().st_size, p.stat().st_mtime_ns] for p in files}}
@@ -226,7 +232,7 @@ class LocalPETService:
         if state and not changed:
             return {'status': 'success', 'message': 'No object changes', 'output': str(previous),
                     'updated_cells': [], 'timings_seconds': {'total': time.perf_counter()-started}}
-        grid = ScenarioGrid(self.grid_path)
+        grid = ScenarioGrid(self._wind_grid_for(baseline))
         layouts, coverage = self.layouts()
         target_layout = RasterLayout.read(previous)
         if target_layout.transform != layouts['sun'].transform:

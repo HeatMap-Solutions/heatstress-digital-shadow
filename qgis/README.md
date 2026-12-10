@@ -114,27 +114,32 @@ on LGN2018, at 1 m, following the wiki pages for the Bowen ratio and NDVI maps
 
 ## Running it
 
-All commands run in the `qgis` container (`docker compose up -d` first).
+Place the team's file at `data/zeeland/sources/wind/zeeland-wind.gpkg`. For a
+fresh data directory, set `KNMI_API_KEY` and `PET_LGN2018_URL` in the shell that
+runs Docker Compose. The LGN URL must return the original LGN2018 ZIP recorded
+in `src/configs/zeeland_pet_sources.json`. A matching archive already in the
+documented `sources/lgn2018` location is also accepted.
 
-**1. Wind grid** (only when the wind GeoPackage changes):
+**1. Calculate a run.** Generation checks the wind file, fetches missing data,
+and creates its input rasters and wind grid before calculating tiles. Try a
+small area first:
 ```powershell
-docker exec qgis python3 /app/tools/build_wind_grid.py
+docker compose run --rm qgis python3 /app/tools/generate_pet_map.py --resolution 1 --out /data/zeeland-tiles/pilot --bbox 30000,388150,35600,393750
 ```
+For all of Zeeland, omit `--bbox` and use a new run directory. The pinned
+AHN3 and SVF files require about 49 GB before map generation:
+```powershell
+docker compose run --rm qgis python3 /app/tools/generate_pet_map.py --resolution 1 --out /data/zeeland-tiles/zeeland-1m
+```
+Rerun the same command after an interruption. Verified files and finished
+tiles are reused. Start a new run directory when changing the bounds or using
+a replacement wind GeoPackage. The download cache lives in
+`data/zeeland/pet-sources/`, and each prepared run has its own `inputs/` folder.
 
-**2. Calculate a run.** Try a small area first (a few minutes):
+**2. Publish it in the app:**
 ```powershell
-docker exec qgis python3 /app/tools/generate_pet_map.py --resolution 1 --out /data/zeeland-tiles/pilot --bbox 30000,388150,35600,393750
-```
-All of Zeeland (432 tiles, several hours; around 6 hours on a laptop):
-```powershell
-docker exec qgis python3 /app/tools/generate_pet_map.py --resolution 1 --out /data/zeeland-tiles/zeeland-1m
-```
-A stopped run continues with the same command: finished tiles are skipped. Keep
-the computer from going to sleep during a full run.
-
-**3. Publish it in the app:**
-```powershell
-docker exec qgis python3 /app/tools/publish_pet_map.py /data/zeeland-tiles/zeeland-1m/pet.vrt
+docker compose run --rm qgis python3 /app/tools/publish_pet_map.py /data/zeeland-tiles/zeeland-1m/pet.vrt
+docker compose up -d
 ```
 Existing sessions then stop accepting updates ("Calculation inputs changed"), on
 purpose: their trees were calculated on the previous map. See *Sessions* below.
