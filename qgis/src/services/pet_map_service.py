@@ -9,7 +9,7 @@ The PET formulas are in src/services/pet_formulas.py, shared with the 3x3 update
 Because the zones are grid cells that line up with the pixels, the zonal means
 are done with numpy instead of QGIS vector round trips.
 
-Data paths (sources, Bowen/vegetation, wind): src/configs/area.py
+Input settings: src/configs/area.py and src/configs/middelburg.py
 
 A run folder holds:
     tiles/                          the PET tiles; pet.vrt joins them (this is the map)
@@ -29,7 +29,7 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 
 from src.utils.pet_tiles import TILE_OPTIONS, build_overviews, build_vrt
-from src.configs import area
+from src.configs import area, middelburg
 from src.services import pet_formulas as pf
 
 NODATA = -9999.0
@@ -130,21 +130,21 @@ def to_pixels(cells, resolution):
     return np.repeat(np.repeat(cells, ch, axis=0), cw, axis=1)
 
 
-def wind_cells(work, resolution):
-    """Wind at 1.2 m (m/s) per zone cell from area.WIND; the placeholder where no calculated value exists."""
+def wind_cells(work, resolution, inputs=area):
+    """Wind at 1.2 m (m/s) per zone cell from the configured source; the placeholder where no calculated value exists."""
     rows = round((work.top-work.bottom)/resolution)
     cols = round((work.right-work.left)/resolution)
-    source = ogr.Open(str(area.WIND))
+    source = ogr.Open(str(inputs.WIND))
     if source is None:
-        raise FileNotFoundError(f'Wind file not found: {area.WIND}')
-    layer = source.GetLayerByName(area.WIND_LAYER)
-    layer.SetAttributeFilter("quality = 'model_value' AND u_1_2 > 0")   # skip the legacy zeros
+        raise FileNotFoundError(f'Wind file not found: {inputs.WIND}')
+    layer = source.GetLayerByName(inputs.WIND_LAYER) if inputs.WIND_LAYER else source.GetLayer()
+    layer.SetAttributeFilter(inputs.WIND_FILTER)
     layer.SetSpatialFilterRect(work.left, work.bottom, work.right, work.top)
     target = to_gdal(np.full((rows, cols), np.nan, dtype='float32'), work, resolution)
-    gdal.RasterizeLayer(target, [1], layer, options=['ATTRIBUTE=u_1_2'])
-    u_factor = target.GetRasterBand(1).ReadAsArray().astype('float32')
-    u_factor[u_factor == NODATA] = np.nan
-    speed = pf.wind_speed_1_2(u_factor)                                 # geschaalde_u_1_2, as in main
+    gdal.RasterizeLayer(target, [1], layer, options=[f'ATTRIBUTE={inputs.WIND_FIELD}'])
+    values = target.GetRasterBand(1).ReadAsArray().astype('float32')
+    values[values == NODATA] = np.nan
+    speed = values if inputs.WIND_IS_SCALED else pf.wind_speed_1_2(values)
     u = cell_means(speed, resolution)                                   # 250 x 125 m wind cells -> 140 x 280 m zone cells
     source = None
     return np.where(np.isfinite(u) & (u > 0), u, pf.WIND_PLACEHOLDER).astype('float32')
@@ -170,19 +170,23 @@ def fill_nodata(values, bounds, resolution, distance_px):
     return filled
 
 
-def calculate_tile(tile, resolution, boundary_layer, svf_source, path):
+def calculate_tile(tile, resolution, boundary_layer, svf_source, path, inputs=area):
     """Calculate one tile (plus halo) and write only the tile itself to `path`."""
     work = tile.expand(CELL_W, CELL_H)                    # one grid cell of context on every side
     dsm_resolution = resolution / 2                       # elevation at twice the PET detail, as main and the 2 m run do
-    classes = warp(area.LGN, work, resolution, 'near', gdal.GDT_Int16)
-    land = np.isfinite(classes) & (classes > 0)                                             # LGN: only the land mask
-    bowen = np.where(land, warp(area.BOWEN, work, resolution, 'near'), np.nan).astype('float32')
-    vegetation = np.where(land, warp(area.VEGETATION, work, resolution, 'average'), np.nan).astype('float32')
+    if inputs is area:
+        classes = warp(area.LGN, work, resolution, 'near', gdal.GDT_Int16)
+        land = np.isfinite(classes) & (classes > 0)
+    else:
+        # Use the existing raster solely as a coverage mask on the requested grid.
+        land = np.isfinite(warp(inputs.COVERAGE_MASK, work, resolution, 'near'))
+    bowen = np.where(land, warp(inputs.BOWEN, work, resolution, 'near'), np.nan).astype('float32')
+    vegetation = np.where(land, warp(inputs.VEGETATION, work, resolution, 'average'), np.nan).astype('float32')
     svf_raw = warp(svf_source, work, resolution, 'average')
     svf = fill_nodata(svf_raw, work, resolution, distance_px=max(1, round(10/resolution)))  # 10 m search
-    dsm = warp(area.DSM, work, dsm_resolution, 'average')
+    dsm = warp(inputs.DSM, work, dsm_resolution, 'average')
 
-    sun_partial, shadow_partial, t_a = zonal_partial_pet(vegetation, svf_raw, resolution, wind_cells(work, resolution))
+    sun_partial, shadow_partial, t_a = zonal_partial_pet(vegetation, svf_raw, resolution, wind_cells(work, resolution, inputs))
     sun_pet = pf.total_pet_sun(sun_partial, bowen, svf)
     shadow_pet = pf.total_pet_shadow(shadow_partial, svf, t_a)
     shade = pf.hillshade(to_gdal(dsm, work, dsm_resolution), work, resolution)
@@ -243,16 +247,31 @@ def save(path, value):
     partial.replace(path)
 
 
-def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
+def coverage_boundary(bounds):
+    """Build the pilot coverage rectangle in memory."""
+    source = ogr.GetDriverByName('Memory').CreateDataSource('')
+    crs = osr.SpatialReference()
+    crs.ImportFromEPSG(28992)
+    layer = source.CreateLayer('coverage', crs, ogr.wkbPolygon)
+    feature = ogr.Feature(layer.GetLayerDefn())
+    feature.SetGeometry(ogr.CreateGeometryFromWkt(Box(*bounds).wkt()))
+    layer.CreateFeature(feature)
+    return source
+
+
+def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0, *, dataset='zeeland'):
     """Calculate a PET run in the folder `out`, or resume it; returns the summary that is also in report.json.
 
     resolution: PET pixel size in metres (1 or 2). tile_m: tile size in metres (multiple of 280).
     bbox: (left, bottom, right, top) in RD New metres, only tiles touching it; None for the whole area.
     max_tiles: stop after this many new tiles (a timing sample); 0 = no limit.
     """
+    if dataset not in ('zeeland', 'middelburg'):
+        raise ValueError(f'Unknown PET dataset: {dataset}')
+    inputs = area if dataset == 'zeeland' else middelburg
     if resolution not in (1, 2):
         raise ValueError('resolution must be 1 or 2 (metres)')
-    if tile_m % CELL_H or tile_m % CELL_W:
+    if tile_m <= 0 or tile_m % CELL_H or tile_m % CELL_W:
         raise ValueError('tile_m must be a multiple of 140 and 280, e.g. 2800')
     gdal.UseExceptions()
     gdal.SetCacheMax(256*1024**2)
@@ -260,19 +279,22 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
     out = Path(out)
     tiles_dir = out/'tiles'
     tiles_dir.mkdir(parents=True, exist_ok=True)
-    boundary = ogr.Open(str(area.BOUNDARY))
-    layer = boundary.GetLayer()
     bbox = list(bbox) if bbox else None
-    tiles = tile_list(layer, tile_m, bbox)
-    svf_source = svf_vrt(out)
-
     report_path = out/'report.json'
     report = json.loads(report_path.read_text()) if report_path.exists() else {
         'resolution_m': resolution, 'tile_m': tile_m, 'bbox': bbox,
-        'wind_placeholder_m_s': pf.WIND_PLACEHOLDER, 'wind_source': str(area.WIND),
-        'bowen_source': str(area.BOWEN), 'vegetation_source': str(area.VEGETATION), 'tiles': {}}
+        'wind_placeholder_m_s': pf.WIND_PLACEHOLDER, 'wind_source': str(inputs.WIND),
+        'bowen_source': str(inputs.BOWEN), 'vegetation_source': str(inputs.VEGETATION), 'tiles': {}}
+    if report_path.exists() and report.get('dataset', 'zeeland') != dataset:
+        raise ValueError(f'{out} belongs to another dataset; use a new folder')
+    if inputs is middelburg:
+        report['dataset'] = dataset
     if (report['resolution_m'], report['tile_m']) != (resolution, tile_m):
         raise ValueError(f'{out} holds a {report["resolution_m"]} m / {report["tile_m"]} m run; use a new folder')
+    boundary = ogr.Open(str(area.BOUNDARY)) if inputs is area else coverage_boundary(inputs.COVERAGE_BOUNDS)
+    layer = boundary.GetLayer()
+    tiles = tile_list(layer, tile_m, bbox)
+    svf_source = svf_vrt(out) if inputs is area else inputs.SVF
     print(f'{len(tiles)} tiles with land, {len(report["tiles"])} already done', flush=True)
 
     new = 0
@@ -284,7 +306,7 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
         if max_tiles and new >= max_tiles:
             break
         started = time.perf_counter()
-        supported = calculate_tile(box, resolution, layer, svf_source, path)
+        supported = calculate_tile(box, resolution, layer, svf_source, path, inputs)
         report['tiles'][name] = {'bounds': [box.left, box.bottom, box.right, box.top],
                                  'seconds': round(time.perf_counter()-started, 1),
                                  'supported_pixels': supported,

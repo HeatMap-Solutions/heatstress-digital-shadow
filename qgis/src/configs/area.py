@@ -34,6 +34,9 @@ VEGETATION = INPUTS/'vegetation_zeeland_lgn2018_1m.tif'   # 0 = paved, 1 = veget
 # ---------- wind (from the wind team) ----------
 WIND = SOURCE/'sources/wind/zeeland-wind.gpkg'
 WIND_LAYER = 'wind_zeeland_land_candidate'
+WIND_FIELD = 'u_1_2'
+WIND_FILTER = "quality = 'model_value' AND u_1_2 > 0"
+WIND_IS_SCALED = False
 WIND_GRID = SOURCE/'sources/wind/zeeland-wind-grid.geojson'   # made from WIND by tools/build_wind_grid.py
 
 # ---------- publishing ----------

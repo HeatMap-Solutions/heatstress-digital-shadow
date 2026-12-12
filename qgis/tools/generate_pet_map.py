@@ -18,6 +18,7 @@ from src.services.pet_map_service import generate
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--dataset', choices=['zeeland', 'middelburg'], default='zeeland')
     parser.add_argument('--resolution', type=float, required=True, choices=[1, 2], help='PET pixel size in metres')
     parser.add_argument('--out', type=Path, required=True, help='run folder, e.g. /data/zeeland-tiles/zeeland-1m')
     parser.add_argument('--tile-m', type=int, default=2800, help='tile size in metres (multiple of 280)')
@@ -26,7 +27,7 @@ def main():
     args = parser.parse_args()
     bbox = [float(v) for v in args.bbox.split(',')] if args.bbox else None
     try:
-        summary = generate(args.out, args.resolution, args.tile_m, bbox, args.max_tiles)
+        summary = generate(args.out, args.resolution, args.tile_m, bbox, args.max_tiles, dataset=args.dataset)
     except ValueError as error:
         raise SystemExit(str(error))
     print(json.dumps(summary, indent=2))
