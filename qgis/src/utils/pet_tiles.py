@@ -21,11 +21,13 @@ def build_overviews(tile):
     ds = None
 
 
-def build_vrt(vrt_path, sources, nodata=-9999):
+def build_vrt(vrt_path, sources, nodata=-9999, *, resolution=None):
     """One VRT over all tile files, with relative paths."""
     vrt_path = Path(vrt_path)
     partial = vrt_path.with_name(vrt_path.stem + '.partial.vrt')
-    ds = gdal.BuildVRT(str(partial), [str(p) for p in sources], srcNodata=nodata, VRTNodata=nodata)
+    options = dict(resolution=resolution, resampleAlg='nearest', strict=True) if resolution else {}
+    ds = gdal.BuildVRT(str(partial), [str(p) for p in sources],
+                       srcNodata=nodata, VRTNodata=nodata, **options)
     if ds is None:
         raise RuntimeError(f'Could not build {vrt_path}')
     ds = None

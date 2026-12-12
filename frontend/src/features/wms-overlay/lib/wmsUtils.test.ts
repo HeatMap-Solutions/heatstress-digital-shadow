@@ -48,6 +48,8 @@ describe('buildGetFeatureInfoUrl', () => {
 		const centerLat = (south + north) / 2;
 		expect(centerLon).toBeCloseTo(lon, 8);
 		expect(centerLat).toBeCloseTo(lat, 8);
+		expect(east - west).toBeCloseTo(0.000002, 10);
+		expect(north - south).toBeCloseTo(0.000002, 10);
 	});
 
 	test('BBOX is in lon,lat order (CRS:84 compatible)', () => {

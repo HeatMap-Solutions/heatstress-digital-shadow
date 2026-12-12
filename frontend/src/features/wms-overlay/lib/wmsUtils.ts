@@ -1,10 +1,7 @@
 export type LonLatBBox = [west: number, south: number, east: number, north: number];
 
-// Half-width of the tiny BBOX sent with GetFeatureInfo (degrees).
-// Small enough to be sub-pixel for any realistic raster, large enough to avoid
-// floating-point degenerate boxes. With WIDTH=HEIGHT=1 and I=J=0, QGIS samples
-// the raster at the exact center of this box — i.e. the clicked coordinate.
-const GFI_DELTA = 0.0005;
+// Keep the full 1x1 request window smaller than a native 1 m PET pixel.
+const GFI_DELTA = 0.000001;
 
 export function buildGetFeatureInfoUrl({
 	baseUrl,
@@ -21,8 +18,7 @@ export function buildGetFeatureInfoUrl({
 }) {
 	const [lon, lat] = coord;
 
-	// Tiny 1×1 BBOX centred on the click. QGIS converts I=0,J=0 back to the
-	// BBOX centre, so this queries exactly the clicked geographic point.
+	// A sub-metre window keeps QGIS from sampling a coarse view of the raster.
 	const bboxParam = `${lon - GFI_DELTA},${lat - GFI_DELTA},${lon + GFI_DELTA},${lat + GFI_DELTA}`;
 
 	const p = new URLSearchParams({

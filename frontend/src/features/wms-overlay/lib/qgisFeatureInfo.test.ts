@@ -1,6 +1,6 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { useQgisFeatureInfo } from './qgisFeatureInfo';
-import { buildGetFeatureInfoUrl, type LonLatBBox } from './wmsUtils';
+import { buildGetFeatureInfoUrl } from './wmsUtils';
 
 jest.mock('./wmsUtils', () => ({
 	buildGetFeatureInfoUrl: jest.fn(),
@@ -14,7 +14,6 @@ function mockResponse(body: unknown, ok = true): Partial<Response> {
 }
 
 describe('useQgisFeatureInfo', () => {
-	const bounds: LonLatBBox = [3.6, 51.49, 3.62, 51.51];
 	const baseUrl = '/qgis';
 	const layerName = 'pet-version-1';
 
@@ -32,9 +31,6 @@ describe('useQgisFeatureInfo', () => {
 	test('initially has null featureInfo', () => {
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
@@ -42,7 +38,7 @@ describe('useQgisFeatureInfo', () => {
 		expect(result.current.featureInfo).toBeNull();
 	});
 
-	test('does nothing and clears info when click is outside bounds', async () => {
+	test('sets a null band when the effective layer has no data at the click', async () => {
 		const mockFetch = global.fetch as jest.Mock;
 
 		mockFetch.mockResolvedValue(
@@ -54,9 +50,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
@@ -74,14 +67,14 @@ describe('useQgisFeatureInfo', () => {
 			}),
 		);
 
-		mockFetch.mockClear();
+		mockFetch.mockResolvedValueOnce(mockResponse({ type: 'FeatureCollection', features: [] }));
 
 		await act(async () => {
 			await result.current.request(3.7, 51.6);
 		});
 
-		expect(mockFetch).not.toHaveBeenCalled();
-		expect(result.current.featureInfo).toBeNull();
+		expect(mockFetch).toHaveBeenCalledTimes(2);
+		expect(result.current.featureInfo).toEqual({ lon: 3.7, lat: 51.6, band: null });
 	});
 
 	test('sets featureInfo when response contains numeric Band 1', async () => {
@@ -96,9 +89,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
@@ -113,9 +103,6 @@ describe('useQgisFeatureInfo', () => {
 		expect(buildGetFeatureInfoUrl).toHaveBeenCalledWith({
 			baseUrl,
 			layerName,
-			bounds,
-			width: 1024,
-			height: 1024,
 			coord: [3.61, 51.5],
 			infoFormat: 'application/json',
 		});
@@ -138,9 +125,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 512,
-				height: 512,
 				baseUrl,
 				layerName,
 			}),
@@ -166,9 +150,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 512,
-				height: 512,
 				baseUrl,
 				layerName,
 			}),
@@ -189,9 +170,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
@@ -210,9 +188,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
@@ -236,9 +211,6 @@ describe('useQgisFeatureInfo', () => {
 
 		const { result } = renderHook(() =>
 			useQgisFeatureInfo({
-				bounds,
-				width: 1024,
-				height: 1024,
 				baseUrl,
 				layerName,
 			}),
