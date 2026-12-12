@@ -1,6 +1,7 @@
 
 from abc import ABC
 import os
+from urllib.parse import quote
 import httpx
 from src.api.requests import PlacedObjectsRequest
 from fastapi.responses import JSONResponse
@@ -13,13 +14,31 @@ class DataProcessingController(ABC):
     """
     QGIS_API_BASE_URL: str = os.getenv('QGIS_URL', 'http://qgis:8000')
 
-    async def get_processing_status(self):
+    async def get_processing_status(self, session_id: Optional[str] = None):
         async with httpx.AsyncClient(timeout=5.0) as client:
             try:
-                r = await client.get(f"{self.QGIS_API_BASE_URL}/pet/status")
+                r = await client.get(
+                    f"{self.QGIS_API_BASE_URL}/pet/status",
+                    params={"session_id": session_id} if session_id else None,
+                )
                 return r.json()
             except Exception:
                 return {"message": "Idle"}
+
+    async def refine_pet(self, area_id: str, session_id: Optional[str]):
+        if not session_id:
+            return JSONResponse(status_code=400, content={"detail": "Initialize a pilot session first"})
+        endpoint = f"{self.QGIS_API_BASE_URL}/pet/refine/{quote(area_id, safe='')}"
+        async with httpx.AsyncClient(timeout=1000.0) as client:
+            try:
+                response = await client.post(endpoint, params={"session_id": session_id})
+                return JSONResponse(status_code=response.status_code, content=response.json())
+            except httpx.TimeoutException:
+                return JSONResponse(status_code=504, content={
+                    "status": "unknown", "detail": "Timed out waiting for QGIS. Check processing status.",
+                })
+            except (httpx.RequestError, ValueError):
+                return JSONResponse(status_code=502, content={"detail": "QGIS processing is unavailable"})
 
     async def update_map_placed_objects(
         self, 
