@@ -11,6 +11,7 @@ type HeatStressMeasuresProps = {
 	onSelectObjectType: (type: MeasureType | null) => void;
 	hasUnsavedChanges: boolean;
 	isProcessing: boolean;
+	saveError?: Error | null;
 	onSave: (objects: ObjectInstance[]) => void;
 	onDiscard: () => void;
 	currentObjects: ObjectInstance[];
@@ -25,6 +26,7 @@ export function HeatStressMeasuresPanel({
 	onSelectObjectType,
 	hasUnsavedChanges,
 	isProcessing,
+	saveError,
 	onSave,
 	onDiscard,
 	currentObjects,
@@ -101,6 +103,12 @@ export function HeatStressMeasuresPanel({
 						Save
 					</button>
 				</div>
+
+				{saveError && (
+					<p role="alert" style={{ color: '#b42318', margin: '8px 0 0' }}>
+						Could not save your changes. Your draft is still available. Try Save again.
+					</p>
+				)}
 
 				<ObjectIOControls
 					objects={currentObjects}

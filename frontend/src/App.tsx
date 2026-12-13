@@ -100,6 +100,7 @@ export default function App({ initialPetStatus = null, sessionId }: { initialPet
 		hasUnsavedChanges,
 		objectsVersion,
 		isProcessing,
+		error: treeSaveError,
 		handleImport,
 	} = useUserObjectsLayer(showObjects, isEditingMode, selectedObjectType, setSelectedObjectType,
 		initialPetStatus?.pilot?.place_search ? sessionId : undefined, resolution.applyRevision);
@@ -219,6 +220,7 @@ export default function App({ initialPetStatus = null, sessionId }: { initialPet
 					onSelectObjectType={handleSelectObjectType}
 					hasUnsavedChanges={hasUnsavedChanges}
 					isProcessing={isProcessing}
+					saveError={treeSaveError}
 					onSave={saveObjects}
 					onDiscard={discardChanges}
 					currentObjects={objectsToSave}

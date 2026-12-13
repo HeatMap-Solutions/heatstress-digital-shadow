@@ -121,6 +121,7 @@ export function useUserObjectsLayer(
 
 	const saveObjects = useCallback(async (objectsToSave: ObjectInstance[]) => {
 		setIsProcessing(true);
+		setError(null);
 		try {
 			const payload = {
 				points: objectsToSave.map((obj) => {
