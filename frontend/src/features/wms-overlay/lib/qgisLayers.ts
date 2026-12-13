@@ -7,6 +7,8 @@ type QgisOverlayLayer = {
 
 export const QGIS_OVERLAY_LAYERS: QgisOverlayLayer[] = [
 	{ id: 'pet-version-1', label: 'PET' },
+	{ id: 'zeeland-sun-partial', label: 'Zeeland sun PET contribution' },
+	{ id: 'zeeland-shadow-pet', label: 'Zeeland shade PET', unit: '°C' },
 	{
 		id: 'pet-session-updated',
 		label: 'PET (Updated)',
