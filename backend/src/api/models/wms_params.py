@@ -3,6 +3,7 @@ from typing import Optional
 
 class WMSParams(BaseModel):
     """Model for WMS query parameters."""
+    PET_REVISION: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
     REQUEST: str = Field(
         ...,
         description="WMS request type (e.g., 'GetMap', 'GetFeatureInfo')."

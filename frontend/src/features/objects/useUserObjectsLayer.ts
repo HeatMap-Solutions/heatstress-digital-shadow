@@ -10,7 +10,10 @@ export function useUserObjectsLayer(
 	isEditingMode: boolean,
 	selectedObjectType: string | null,
 	setSelectedObjectType: (type: string) => void,
+	pilotSessionId?: string,
+	onPetRevision?: (revision: string) => void,
 ) {
+	const storageKey = pilotSessionId ? LOCAL_STORAGE_KEY + ':' + pilotSessionId : LOCAL_STORAGE_KEY;
 	const [isProcessing, setIsProcessing] = useState(false);
 	const [objectTypes, setObjectTypes] = useState<MeasureType[]>([]);
 
@@ -34,7 +37,7 @@ export function useUserObjectsLayer(
 
 	const [userObjects, setUserObjects] = useState<ObjectInstance[]>(() => {
 		try {
-			const storedValue = localStorage.getItem(LOCAL_STORAGE_KEY);
+			const storedValue = localStorage.getItem(storageKey);
 			if (!storedValue) return [];
 			const parsed = JSON.parse(storedValue);
 			return Array.isArray(parsed) ? parsed : [];
@@ -144,8 +147,12 @@ export function useUserObjectsLayer(
 				throw new Error(`Failed to update pet: ${response.status} ${response.statusText}`);
 			}
 
+			if (pilotSessionId) {
+				const result = await response.json();
+				if (typeof result.revision === 'string') onPetRevision?.(result.revision);
+			}
 			await Promise.resolve().then(() => {
-				localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(objectsToSave));
+				localStorage.setItem(storageKey, JSON.stringify(objectsToSave));
 				setUserObjects(objectsToSave);
 				setObjectsVersion((v) => v + 1);
 			});
@@ -155,7 +162,7 @@ export function useUserObjectsLayer(
 		} finally {
 			setIsProcessing(false);
 		}
-	}, []);
+	}, [onPetRevision, pilotSessionId, storageKey]);
 
 	const handleImport = useCallback(
 		(importedObjects: ObjectInstance[]) => {

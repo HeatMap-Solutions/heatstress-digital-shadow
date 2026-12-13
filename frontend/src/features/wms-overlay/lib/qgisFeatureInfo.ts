@@ -31,6 +31,7 @@ function isFeatureCollection(value: unknown): value is QgisFeatureCollection {
 type Config = {
 	baseUrl: string;
 	layerName: string;
+	revision?: string;
 };
 
 export function useQgisFeatureInfo(config: Config) {
@@ -44,6 +45,7 @@ export function useQgisFeatureInfo(config: Config) {
 		const url = buildGetFeatureInfoUrl({
 			baseUrl: config.baseUrl,
 			layerName: config.layerName,
+			...(config.revision ? { revision: config.revision } : {}),
 			coord: [lon, lat],
 			infoFormat: 'application/json',
 		});

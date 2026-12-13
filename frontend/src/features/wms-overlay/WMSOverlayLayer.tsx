@@ -8,10 +8,12 @@ const WMS_BASE_URL = '/backend/qgis/wms';
 type Props = {
 	layerId: QgisLayerId;
 	objectsVersion: number;
+	revision?: string;
+	cacheVersion?: string;
 	opacity?: number;
 };
 
-export function WMSOverlayLayer({ layerId, objectsVersion, opacity = 1 }: Props) {
+export function WMSOverlayLayer({ layerId, objectsVersion, revision, cacheVersion, opacity = 1 }: Props) {
 	const provider = useMemo(
 		() =>
 			new WebMapServiceImageryProvider({
@@ -20,10 +22,11 @@ export function WMSOverlayLayer({ layerId, objectsVersion, opacity = 1 }: Props)
 				parameters: {
 					transparent: true,
 					format: 'image/png',
-					_ts: objectsVersion,
+					_ts: revision ?? cacheVersion ?? objectsVersion,
+					...(revision ? { pet_revision: revision } : {}),
 				},
 			}),
-		[layerId, objectsVersion],
+		[layerId, objectsVersion, revision, cacheVersion],
 	);
 
 	return <ImageryLayer imageryProvider={provider} alpha={opacity} />;

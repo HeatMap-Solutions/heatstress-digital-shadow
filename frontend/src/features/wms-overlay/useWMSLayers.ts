@@ -17,9 +17,10 @@ export const WMS_HEIGHT = 2048;
 type UseWMSLayersOpts = {
 	showOverlay: boolean;
 	overlayLayerId: QgisLayerId;
+	revision?: string;
 };
 
-export function useWMSLayers({ showOverlay, overlayLayerId }: UseWMSLayersOpts) {
+export function useWMSLayers({ showOverlay, overlayLayerId, revision }: UseWMSLayersOpts) {
 	const WMS_BASE_URL = '/backend/qgis/wms';
 
 	const {
@@ -34,6 +35,7 @@ export function useWMSLayers({ showOverlay, overlayLayerId }: UseWMSLayersOpts) 
 	const { featureInfo, request, clear } = useQgisFeatureInfo({
 		baseUrl: WMS_BASE_URL,
 		layerName: overlayLayerId,
+		revision,
 	});
 
 	useEffect(() => {

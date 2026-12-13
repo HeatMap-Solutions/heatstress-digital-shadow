@@ -16,16 +16,16 @@ function mockResponse(body: unknown, ok = true): Partial<Response> {
 describe('useQgisFeatureInfo', () => {
 	const baseUrl = '/qgis';
 	const layerName = 'pet-version-1';
+	const originalFetch = globalThis.fetch;
 
 	beforeEach(() => {
 		jest.clearAllMocks();
-		global.fetch = jest.fn();
+		globalThis.fetch = jest.fn();
 		(buildGetFeatureInfoUrl as jest.Mock).mockReturnValue('/qgis?dummy');
 	});
 
 	afterEach(() => {
-		// @ts-expect-error – cleanup mock
-		delete global.fetch;
+		globalThis.fetch = originalFetch;
 	});
 
 	test('initially has null featureInfo', () => {
@@ -39,7 +39,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('sets a null band when the effective layer has no data at the click', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 
 		mockFetch.mockResolvedValue(
 			mockResponse({
@@ -79,7 +79,7 @@ describe('useQgisFeatureInfo', () => {
 
 	test('sets featureInfo when response contains numeric Band 1', async () => {
 		(buildGetFeatureInfoUrl as jest.Mock).mockReturnValue('/qgis?numeric');
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue(
 			mockResponse({
 				type: 'FeatureCollection',
@@ -115,7 +115,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('parses string Band 1 to number', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue(
 			mockResponse({
 				type: 'FeatureCollection',
@@ -140,7 +140,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('sets band to null when property is missing or invalid', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue(
 			mockResponse({
 				type: 'FeatureCollection',
@@ -165,7 +165,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('clears featureInfo when HTTP status is not ok', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue({ ok: false } as Response);
 
 		const { result } = renderHook(() =>
@@ -183,7 +183,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('clears featureInfo when JSON is not a FeatureCollection', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue(mockResponse({ foo: 'bar' }) as Response);
 
 		const { result } = renderHook(() =>
@@ -201,7 +201,7 @@ describe('useQgisFeatureInfo', () => {
 	});
 
 	test('clear() resets featureInfo to null', async () => {
-		const mockFetch = global.fetch as jest.Mock;
+		const mockFetch = globalThis.fetch as jest.Mock;
 		mockFetch.mockResolvedValue(
 			mockResponse({
 				type: 'FeatureCollection',

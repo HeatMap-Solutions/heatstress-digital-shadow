@@ -44,6 +44,7 @@ export type CesiumClickInfo = {
 
 export type CesiumMapHandle = {
 	togglePerspective: () => void;
+	focusArea: (bounds: [number, number, number, number]) => void;
 };
 
 type Props = {
@@ -52,6 +53,7 @@ type Props = {
 	isEditingMode?: boolean;
 	showSunShadow?: boolean;
 	simulationTime?: Date | null;
+	initialPilotCenter?: [number, number];
 };
 
 // Home button position and default view rectangle are set to cover Zeeland by default, but can be adjusted as needed.
@@ -71,11 +73,11 @@ const PITCH_3D = CesiumMath.toRadians(-45); // tilted perspective
 const PITCH_2D = CesiumMath.toRadians(-90); // straight down
 
 const CesiumMap = forwardRef<CesiumMapHandle, Props>(function CesiumMap(
-	{ children, onLeftClick, isEditingMode, showSunShadow = false, simulationTime },
+	{ children, onLeftClick, isEditingMode, showSunShadow = false, simulationTime, initialPilotCenter },
 	ref,
 ) {
 	const viewerRef = useRef<{ cesiumElement: import('cesium').Viewer } | null>(null);
-	const [isPerspective, setIsPerspective] = useState(true);
+	const [isPerspective, setIsPerspective] = useState(!initialPilotCenter);
 	const [initialFlyDone, setInitialFlyDone] = useState(false);
 	// World terrain gives Cesium real ground elevations so 3D BAG buildings
 	// (which are positioned at absolute NAP heights) sit on the correct surface.
@@ -239,6 +241,10 @@ const CesiumMap = forwardRef<CesiumMapHandle, Props>(function CesiumMap(
 		ref,
 		() => ({
 			togglePerspective: handleTogglePerspective,
+			focusArea: (bounds) => viewerRef.current?.cesiumElement?.camera.flyTo({
+				destination: Rectangle.fromDegrees(...bounds),
+				duration: 0.6,
+			}),
 		}),
 		[handleTogglePerspective],
 	);
@@ -317,11 +323,11 @@ const CesiumMap = forwardRef<CesiumMapHandle, Props>(function CesiumMap(
 					<CameraFlyTo
 						duration={0}
 						destination={Cartesian3.fromDegrees(
-							INITIAL_LON,
-							INITIAL_LAT,
-							INITIAL_HEIGHT,
+							initialPilotCenter?.[0] ?? INITIAL_LON,
+							initialPilotCenter?.[1] ?? INITIAL_LAT,
+							initialPilotCenter ? 2200 : INITIAL_HEIGHT,
 						)}
-						orientation={{ heading: 0, pitch: PITCH_3D, roll: 0 }}
+						orientation={{ heading: 0, pitch: initialPilotCenter ? PITCH_2D : PITCH_3D, roll: 0 }}
 						onComplete={() => setInitialFlyDone(true)}
 					/>
 				)}

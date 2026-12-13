@@ -144,7 +144,14 @@ class LocalPETService:
             if crop is None:
                 raise RuntimeError(f'Failed to crop {name}')
             crop = None
-        timings = {'crop': time.perf_counter()-started}
+        crop_seconds = time.perf_counter()-started
+        result, timings = self.calculate_crops(bounds, points, directory, paths,
+                                                layouts['sun'].transform[1])
+        return result, {'crop': crop_seconds, **timings}
+
+    def calculate_crops(self, bounds, points, directory, paths, resolution, *, fill_pixels=10):
+        """Apply the existing tree algorithm to prepared, private raster crops."""
+        timings = {}
         stage = time.perf_counter()
         # Include crowns/buffers intersecting this window even if their centres
         # are outside it. Preserve request order, as the existing burn operations
@@ -163,12 +170,12 @@ class LocalPETService:
         sun_pet = pf.total_pet_sun(values['sun'], values['bowen'], values['svf'])
         timings['sun_pet'] = time.perf_counter()-stage
         stage = time.perf_counter()
-        shade = pf.hillshade(paths['dsm'], bounds, layouts['sun'].transform[1])
+        shade = pf.hillshade(paths['dsm'], bounds, resolution)
         timings['hillshade'] = time.perf_counter()-stage
         stage = time.perf_counter()
         raw, filled = str(directory/'pet.tif'), str(directory/'pet-filled.tif')
         self._write_values(raw, pf.combine(sun_pet, values['shadow'], shade), template=paths['sun'])
-        raster.fill_nodata_gdal(raw, filled)
+        raster.fill_nodata_gdal(raw, filled, distance=fill_pixels)
         timings['combine_and_fill'] = time.perf_counter()-stage
         if RasterLayout.read(filled).bounds != bounds:
             raise RuntimeError('Calculated patch does not match the requested pixel grid')

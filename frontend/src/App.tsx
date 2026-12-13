@@ -1,3 +1,8 @@
+import { Cartesian3, Color } from 'cesium';
+import { Entity, PolylineGraphics } from 'resium';
+import { MapResolutionControl } from './components/panels/MapResolutionControl';
+import { rdToLonLat } from './map/utils/crs';
+import { usePetResolution, type ProcessingStatus, type Bounds } from './features/wms-overlay/usePetResolution';
 import type { MeasureType } from './features/objects/lib/objectLayer';
 import type { SideMenuItem } from './components/sideMenu/SideMenuItem';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -38,7 +43,21 @@ import { WindPanel } from './components/panels/WindPanel';
 import { WindIcon } from './components/icons/WindIcon';
 import { PerformanceOverlay } from './components/performance/PerformanceOverlay';
 
-export default function App() {
+export default function App({ initialPetStatus = null, sessionId }: { initialPetStatus?: ProcessingStatus | null; sessionId?: string }) {
+	const resolution = usePetResolution(initialPetStatus);
+	const [pilotBaselineRevision] = useState(() => Date.now().toString());
+	const pilotBounds = resolution.pilot?.bounds;
+	const outlines = React.useMemo(() => {
+		const tiles = resolution.place?.tiles ?? (pilotBounds ? [{ id: 'pilot', bounds: pilotBounds }] : []);
+		return tiles.map(({ id, bounds }) => {
+			const [west, south, east, north] = bounds;
+			const corners = [[west, south], [east, south], [east, north], [west, north], [west, south]];
+			return { id, positions: Cartesian3.fromDegreesArray(corners.flatMap(([x, y]) => rdToLonLat(x, y))) };
+		});
+	}, [pilotBounds, resolution.place]);
+	const pilotCenter = React.useMemo(() => pilotBounds
+		? rdToLonLat((pilotBounds[0] + pilotBounds[2]) / 2, (pilotBounds[1] + pilotBounds[3]) / 2)
+		: undefined, [pilotBounds]);
 	const [showBuildings, setShowBuildings] = React.useState(false);
 	const [showGoogleTiles, setShowGoogleTiles] = React.useState(false);
 	const [showSunShadow, setShowSunShadow] = useState(false);
@@ -58,7 +77,7 @@ export default function App() {
 		tooFarOut: true,
 	});
 	const [editingIntent, setEditingIntent] = useState(false);
-	const [activeSideMenuId, setActiveSideMenuId] = useState<string | null>(null);
+	const [activeSideMenuId, setActiveSideMenuId] = useState<string | null>(initialPetStatus?.pilot ? 'overlayLayers' : null);
 	const isEditingMode = editingIntent && activeSideMenuId === 'heatstressmeasures';
 	const [selectedObjectType, setSelectedObjectType] = useState<string | null>(null);
 	const loaderLeft = activeSideMenuId ? '25.5rem' : '4rem';
@@ -82,7 +101,8 @@ export default function App() {
 		objectsVersion,
 		isProcessing,
 		handleImport,
-	} = useUserObjectsLayer(showObjects, isEditingMode, selectedObjectType, setSelectedObjectType);
+	} = useUserObjectsLayer(showObjects, isEditingMode, selectedObjectType, setSelectedObjectType,
+		initialPetStatus?.pilot?.place_search ? sessionId : undefined, resolution.applyRevision);
 
 	const activeLayerId = overlayLayers[overlayLayers.length - 1]?.id ?? QGIS_OVERLAY_LAYERS[0].id;
 	const activeLayerMeta =
@@ -91,6 +111,7 @@ export default function App() {
 	const { featureInfo, legend, handleMapClick } = useWMSLayers({
 		showOverlay: overlayLayers.length > 0,
 		overlayLayerId: activeLayerId,
+		revision: activeLayerId === QGIS_OVERLAY_LAYERS[0].id ? resolution.pilot?.revision ?? undefined : undefined,
 	});
 
 	const { handleBuildingClick, buildingInfo, tileProperties } = useBuildingHighlight({
@@ -158,6 +179,17 @@ export default function App() {
 		) ?? [];
 
 	const cesiumMapRef = useRef<CesiumMapHandle>(null);
+	useEffect(() => {
+		const tiles = resolution.place?.tiles;
+		if (!tiles?.length) return;
+		const rdBounds: Bounds = [
+			Math.min(...tiles.map(({bounds}) => bounds[0])),
+			Math.min(...tiles.map(({bounds}) => bounds[1])),
+			Math.max(...tiles.map(({bounds}) => bounds[2])),
+			Math.max(...tiles.map(({bounds}) => bounds[3])),
+		];
+		cesiumMapRef.current?.focusArea([...rdToLonLat(rdBounds[0], rdBounds[1]), ...rdToLonLat(rdBounds[2], rdBounds[3])]);
+	}, [resolution.place]);
 
 	const items: SideMenuItem[] = [
 		{
@@ -170,6 +202,7 @@ export default function App() {
 					onChange={setOverlayLayers}
 					showExistingTrees={showExistingTrees}
 					onToggleExistingTrees={setShowExistingTrees}
+					resolutionControl={<MapResolutionControl {...resolution} />}
 				/>
 			),
 		},
@@ -253,14 +286,23 @@ export default function App() {
 				isEditingMode={isEditingMode}
 				showSunShadow={showSunShadow}
 				simulationTime={showSunShadow ? simulationDate : null}
+				initialPilotCenter={pilotCenter}
 			>
 				{overlayLayers.map((layer) => (
 					<WMSOverlayLayer
 						key={layer.id}
 						layerId={layer.id}
 						objectsVersion={objectsVersion}
+						revision={layer.id === QGIS_OVERLAY_LAYERS[0].id ? resolution.pilot?.revision ?? undefined : undefined}
+						cacheVersion={layer.id === QGIS_OVERLAY_LAYERS[0].id && resolution.pilot ? pilotBaselineRevision : undefined}
 						opacity={layer.opacity}
 					/>
+				))}
+
+				{outlines.map(({ id, positions }) => (
+					<Entity key={id} name={resolution.place?.label ?? resolution.pilot?.label}>
+						<PolylineGraphics positions={positions} width={2} material={Color.DODGERBLUE} clampToGround />
+					</Entity>
 				))}
 
 				{showExistingTrees && <ExistingTreesEntities onStatusChange={setTreeLoadStatus} />}

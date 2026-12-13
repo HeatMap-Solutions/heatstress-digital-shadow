@@ -25,6 +25,20 @@ class DataProcessingController(ABC):
             except Exception:
                 return {"message": "Idle"}
 
+    async def get_pet_places(self, session_id, *, query=None, place_id=None):
+        endpoint = f"{self.QGIS_API_BASE_URL}/pet/places"
+        if place_id is not None:
+            endpoint += "/" + quote(place_id, safe="")
+        params = {"session_id": session_id} if session_id else {}
+        if query is not None:
+            params["q"] = query
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            try:
+                response = await client.get(endpoint, params=params)
+                return JSONResponse(status_code=response.status_code, content=response.json())
+            except (httpx.RequestError, ValueError):
+                return JSONResponse(status_code=502, content={"detail": "Place search is unavailable"})
+
     async def refine_pet(self, area_id: str, session_id: Optional[str]):
         if not session_id:
             return JSONResponse(status_code=400, content={"detail": "Initialize a pilot session first"})

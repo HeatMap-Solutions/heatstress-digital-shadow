@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 from fastapi import HTTPException
 import pytest
@@ -28,7 +29,8 @@ def pilot(tmp_path, monkeypatch):
         directory = pet_publication.session_directory(session)
         directory.mkdir(parents=True)
         (directory/pet_publication.PILOT_BASELINE).write_text(json.dumps({'baseline': str(baseline)}))
-        (directory/'map.qgz').write_text('baseline')
+        with ZipFile(directory/'map.qgz', 'w') as archive:
+            archive.writestr('map.qgs', '<qgis/>')
         return session, directory
 
     return make_session
@@ -46,20 +48,23 @@ def test_refinement_cache_and_session_isolation(pilot, monkeypatch):
         out.mkdir()
         (out/'pet.vrt').touch()
 
-    def publish(directory, baseline, vrt):
+    def publish(directory, baseline, vrt, *, revision):
         assert vrt.is_file()
-        (directory/'map.qgz').write_text('refined')
+        with ZipFile(directory/'map.qgz', 'w') as archive:
+            archive.writestr('map.qgs',
+                             f'<qgis><properties><properties name="PETPilot"><properties name="Revision">'
+                             f'{revision}</properties></properties></properties></qgis>')
 
     monkeypatch.setattr(service.pet_map_service, 'generate', generate)
     monkeypatch.setattr(service, 'write_session_map', publish)
     response = refine_area('middelburg-tile-a', first)
     assert response['status'] == 'complete' and not response['reused']
-    assert (first_dir/'map.qgz').read_text() == 'refined'
-    assert (second_dir/'map.qgz').read_text() == 'baseline'
+    assert get_status(first)['pilot']['revision'] == 'revision-a'
+    assert get_status(second)['pilot']['revision'] is None
     response = refine_area('middelburg-tile-a', second)
     assert response['status'] == 'complete' and response['reused']
     assert len(calls) == 1
-    assert (second_dir/'map.qgz').read_text() == 'refined'
+    assert get_status(second)['pilot']['revision'] == 'revision-a'
 
 
 def test_invalid_area_and_locked_jobs(pilot):
@@ -93,7 +98,7 @@ def test_generation_failure_preserves_working_map(pilot, monkeypatch):
     monkeypatch.setattr(service.pet_map_service, 'generate', fail)
     response = refine_area('middelburg-tile-a', session)
     assert response.status_code == 500 and json.loads(response.body)['status'] == 'failed'
-    assert (directory/'map.qgz').read_text() == 'baseline'
+    assert get_status(session)['pilot']['revision'] is None
     assert not (refinement.CACHE/'revision-a').exists()
     assert not list(refinement.CACHE.glob('pending-*'))
 

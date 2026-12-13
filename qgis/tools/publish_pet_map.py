@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.configs.preflight import init_qgis
 from src.utils.pet_tiles import build_vrt
 from src.utils.pet_publication import publish_session, styled_layer, write_project
-from src.configs import area
+from src.configs import area, refinement
 
 SERVER = area.SERVER
 
@@ -31,6 +31,9 @@ def publish_default(vrt):
     layer = styled_layer(served, 'pet-version-1')
     project = QgsProject()
     project.addMapLayer(layer)
+    if refinement.PLACES and refinement.PLACES_BASELINE and Path(vrt).resolve() == Path(refinement.PLACES_BASELINE).resolve():
+        # Session initialization already copies this project to new sessions.
+        project.writeEntry('PETPilot', '/Baseline', str(Path(vrt).resolve()))
     target = SERVER/'starting-map.qgz'
     write_project(project, target, layer.crs())
     shutil.copyfile(target, SERVER/'map.qgz')

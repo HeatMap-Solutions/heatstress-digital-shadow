@@ -71,6 +71,16 @@ async def get_processing_status(session_id: Optional[str] = Cookie(default=None)
     return await dpc_controller.get_processing_status(session_id)
 
 
+@api_router.get("/pet/places")
+async def search_pet_places(q: str, session_id: Optional[str] = Cookie(default=None)):
+    return await dpc_controller.get_pet_places(session_id, query=q)
+
+
+@api_router.get("/pet/places/{place_id}")
+async def preview_pet_place(place_id: str, session_id: Optional[str] = Cookie(default=None)):
+    return await dpc_controller.get_pet_places(session_id, place_id=place_id)
+
+
 @api_router.post("/pet/refine/{area_id}")
 async def refine_pet(area_id: str, session_id: Optional[str] = Cookie(default=None)):
     return await dpc_controller.refine_pet(area_id, session_id)

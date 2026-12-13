@@ -1,6 +1,7 @@
 """Shared PET project publication for the CLI and the refinement service."""
 
 import json
+import shutil
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -35,16 +36,22 @@ def session_directory(session_id):
     return area.SERVER/'sessions'/session_id
 
 
-def write_session_map(directory, baseline, refinement=None):
+def write_session_map(directory, baseline, refinement=None, *, revision=None, places=None, scenario=None):
     """Build new references before atomically replacing the active QGIS project."""
     from qgis.core import QgsProject
 
     project = QgsProject()
-    effective = baseline
+    if revision:
+        project.writeEntry('PETPilot', '/Revision', revision)
+    if places is not None:
+        project.writeEntry('PETPilot', '/Baseline', str(baseline))
+        project.writeEntry('PETPilot', '/Places', json.dumps(places, sort_keys=True))
+    effective = scenario or baseline
     if refinement:
         # Keep previous VRTs available to requests still using the old project.
-        effective = build_vrt(directory/f'pet-effective-{uuid4().hex}.vrt',
-                              [baseline, refinement], resolution='highest')
+        if not scenario:
+            effective = build_vrt(directory/f'pet-effective-{uuid4().hex}.vrt',
+                                  [baseline, refinement], resolution='highest')
         for source, name in ((baseline, 'pet-baseline'), (refinement, 'pet-refinement')):
             layer = styled_layer(source, name)
             project.addMapLayer(layer)
@@ -58,6 +65,17 @@ def write_session_map(directory, baseline, refinement=None):
     pending = directory/f'.map-{uuid4().hex}.qgz'
     try:
         write_project(project, pending, layer.crs())
+        if revision:
+            # Give Server an immutable filename, avoiding a reload of a
+            # cached project while it is serving a map.
+            snapshot = directory/f'map-{revision}.qgz'
+            if not snapshot.exists():
+                staged = pending.with_suffix('.snapshot.qgz')
+                try:
+                    shutil.copyfile(pending, staged)
+                    staged.replace(snapshot)
+                finally:
+                    staged.unlink(missing_ok=True)
         pending.replace(target)
     finally:
         pending.unlink(missing_ok=True)

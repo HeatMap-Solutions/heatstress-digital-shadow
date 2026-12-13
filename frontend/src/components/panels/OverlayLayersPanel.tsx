@@ -8,6 +8,7 @@ export type OverlayLayerConfig = {
 };
 
 type OverlayProps = {
+	resolutionControl?: React.ReactNode;
 	layers: OverlayLayerConfig[];
 	onChange: (layers: OverlayLayerConfig[]) => void;
 	showExistingTrees: boolean;
@@ -15,6 +16,7 @@ type OverlayProps = {
 };
 
 export function OverlayLayersPanel({
+	resolutionControl,
 	layers,
 	onChange,
 	showExistingTrees,
@@ -46,6 +48,7 @@ export function OverlayLayersPanel({
 	return (
 		<div>
 			<h3>Overlay Layers</h3>
+			{resolutionControl}
 
 			<div role="group" aria-label="Base layer options">
 				<CheckboxItem

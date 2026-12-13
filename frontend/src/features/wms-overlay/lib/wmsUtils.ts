@@ -9,12 +9,14 @@ export function buildGetFeatureInfoUrl({
 	coord,
 	style = 'default',
 	infoFormat = 'application/json',
+	revision,
 }: {
 	baseUrl: string;
 	layerName: string;
 	coord: [number, number];
 	style?: string;
 	infoFormat?: string;
+	revision?: string;
 }) {
 	const [lon, lat] = coord;
 
@@ -33,6 +35,8 @@ export function buildGetFeatureInfoUrl({
 		J: '0',
 		INFO_FORMAT: infoFormat,
 	});
+
+	if (revision) p.set('PET_REVISION', revision);
 
 	return `${baseUrl}${baseUrl.endsWith('?') ? '' : '?'}${p.toString()}`;
 }

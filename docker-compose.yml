@@ -53,6 +53,11 @@ services:
       - PYTHONPATH=/usr/share/qgis/python
       - LD_LIBRARY_PATH=/usr/lib/qgis
       - DATA_PATH=/data
+      - PET_ZEELAND_PLACES
+      - PET_ZEELAND_PLACES_LAYER
+      - PET_ZEELAND_BASELINE
+      - PET_MAX_PLACE_TILES
+      - PET_PLACES_DATASET
       - GDAL_NUM_THREADS=ALL_CPUS
       - GDAL_CACHEMAX=512
       - CPL_NUM_CPUS=ALL_CPUS
