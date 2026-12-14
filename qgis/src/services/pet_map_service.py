@@ -147,7 +147,7 @@ def wind_cells(work, resolution):
     u_factor = target.GetRasterBand(1).ReadAsArray().astype('float32')
     u_factor[u_factor == NODATA] = np.nan
     speed = pf.wind_speed_1_2(u_factor)                                 # geschaalde_u_1_2, as in main
-    u = cell_means(speed, resolution)                                   # 250 x 125 m wind cells -> 140 x 280 m zone cells
+    u = cell_means(speed, resolution)                                   # 280 x 140 m wind cells -> 140 x 280 m zone cells
     source = None
     return np.where(np.isfinite(u) & (u > 0), u, pf.WIND_PLACEHOLDER).astype('float32')
 

@@ -52,41 +52,61 @@ def main():
     parser.add_argument('--grid-height',type=float,default=125)
     parser.add_argument('--allow-empty-features',action='store_true')
     parser.add_argument('--tile-index',type=Path)
+    parser.add_argument('--bounds',help='block mode: left,bottom,right,top (RD New); crops --dsm/--dtm instead of downloading one AHN tile')
+    parser.add_argument('--dsm',type=Path,help='block mode: 1 m DSM mosaic covering --bounds')
+    parser.add_argument('--dtm',type=Path,help='block mode: 1 m DTM mosaic covering --bounds')
+    parser.add_argument('--acquisition-year',help='block mode: recorded in the provenance only')
     args=parser.parse_args()
     OUT=args.output.resolve()
     from osgeo import gdal,ogr,osr
     OUT.mkdir(parents=True,exist_ok=True)
-    index=ogr.Open(str(args.tile_index or PACKAGE/'02_inputs/zeeland/Zeeland_research_layers.gpkg'))
-    layer=index.GetLayerByName('ahn5_land_tiles')
-    choices=[]
-    for f in layer:
-        bounds=f.GetGeometryRef().GetEnvelope()
-        if f.GetField('AHN')==args.tile:
-            choices.append((f.items(),bounds))
-    if len(choices)!=1:
-        raise ValueError(f'Expected one index tile {args.tile}, found {len(choices)}')
-    tile,bounds=choices[0]
-    code=tile['AHN']; extent=(bounds[0],bounds[2],bounds[1],bounds[3])
-    print('Selected tile:',code,extent,flush=True)
-    sources={}
-    for kind,source_key in [('dsm','dsm_url'),('dtm','dtm_url')]:
-        raw=OUT/(kind+'-raw.tif')
-        download(tile[source_key],raw)
-        ds=gdal.Open(str(raw))
-        if ds is None: raise ValueError('Invalid downloaded '+kind)
-        t=ds.GetGeoTransform()
-        actual=(t[0],t[3]+ds.RasterYSize*t[5],t[0]+ds.RasterXSize*t[1],t[3])
-        if any(abs(a-b)>.01 for a,b in zip(actual,extent)):
-            raise ValueError(f'{kind} extent differs from selected index tile: {actual}')
-        prepared=OUT/(kind+'-1m.tif')
-        if not prepared.exists():
-            result=gdal.Warp(str(prepared),ds,xRes=1,yRes=1,resampleAlg='average',
+    if args.bounds:
+        # Block on the PET lattice: the grid follows the height map's corner, so crop the heights to the block.
+        code=args.tile; extent=tuple(float(v) for v in args.bounds.split(','))
+        tile=dict(acquisition_year=args.acquisition_year)
+        print('Selected block:',code,extent,flush=True)
+        sources={}
+        for kind,mosaic in [('dsm',args.dsm),('dtm',args.dtm)]:
+            prepared=OUT/(kind+'-1m.tif')
+            result=gdal.Warp(str(prepared),str(mosaic),outputBounds=extent,xRes=1,yRes=1,resampleAlg='near',
                 outputType=gdal.GDT_Float32,creationOptions=['TILED=YES','COMPRESS=DEFLATE'])
-            if result is None: raise ValueError('Failed to prepare '+kind)
+            if result is None: raise ValueError('Failed to crop '+kind)
             result=None
-        sources[kind]=dict(url=tile[source_key],raw_bytes=raw.stat().st_size,
-            raw_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(),prepared=str(prepared),
-            prepared_sha256=hashlib.sha256(prepared.read_bytes()).hexdigest(),resampling='average to 1 m before unchanged pipeline')
+            sources[kind]=dict(mosaic=str(mosaic),prepared=str(prepared),
+                prepared_sha256=hashlib.sha256(prepared.read_bytes()).hexdigest(),
+                resampling='AHN tiles average-resampled to 1 m, mosaicked and cropped to the lattice block')
+    else:
+        index=ogr.Open(str(args.tile_index or PACKAGE/'02_inputs/zeeland/Zeeland_research_layers.gpkg'))
+        layer=index.GetLayerByName('ahn5_land_tiles')
+        choices=[]
+        for f in layer:
+            bounds=f.GetGeometryRef().GetEnvelope()
+            if f.GetField('AHN')==args.tile:
+                choices.append((f.items(),bounds))
+        if len(choices)!=1:
+            raise ValueError(f'Expected one index tile {args.tile}, found {len(choices)}')
+        tile,bounds=choices[0]
+        code=tile['AHN']; extent=(bounds[0],bounds[2],bounds[1],bounds[3])
+        print('Selected tile:',code,extent,flush=True)
+        sources={}
+        for kind,source_key in [('dsm','dsm_url'),('dtm','dtm_url')]:
+            raw=OUT/(kind+'-raw.tif')
+            download(tile[source_key],raw)
+            ds=gdal.Open(str(raw))
+            if ds is None: raise ValueError('Invalid downloaded '+kind)
+            t=ds.GetGeoTransform()
+            actual=(t[0],t[3]+ds.RasterYSize*t[5],t[0]+ds.RasterXSize*t[1],t[3])
+            if any(abs(a-b)>.01 for a,b in zip(actual,extent)):
+                raise ValueError(f'{kind} extent differs from selected index tile: {actual}')
+            prepared=OUT/(kind+'-1m.tif')
+            if not prepared.exists():
+                result=gdal.Warp(str(prepared),ds,xRes=1,yRes=1,resampleAlg='average',
+                    outputType=gdal.GDT_Float32,creationOptions=['TILED=YES','COMPRESS=DEFLATE'])
+                if result is None: raise ValueError('Failed to prepare '+kind)
+                result=None
+            sources[kind]=dict(url=tile[source_key],raw_bytes=raw.stat().st_size,
+                raw_sha256=hashlib.sha256(raw.read_bytes()).hexdigest(),prepared=str(prepared),
+                prepared_sha256=hashlib.sha256(prepared.read_bytes()).hexdigest(),resampling='average to 1 m before unchanged pipeline')
 
     rd=osr.SpatialReference(); rd.ImportFromEPSG(28992); rd.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     wgs=osr.SpatialReference(); wgs.ImportFromEPSG(4326); wgs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)

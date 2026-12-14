@@ -27,8 +27,8 @@ def main():
         assert geometry.GetGeometryName()=='MULTIPOLYGON'
         if not geometry.IsValid():invalid.append(f.GetFID())
         xmin,xmax,ymin,ymax=geometry.GetEnvelope()
-        x=f.GetField('column_id')*250;y=f.GetField('row_id')*125
-        assert xmin>=x-1e-5 and xmax<=x+250+1e-5 and ymin>=y-1e-5 and ymax<=y+125+1e-5
+        x=2000+f.GetField('column_id')*140;top=427350-f.GetField('row_id')*280   # area.ORIGIN_X/Y, CELL_W/H
+        assert xmin>=x-1e-5 and xmax<=x+140+1e-5 and ymin>=top-280-1e-5 and ymax<=top+1e-5
         area+=geometry.GetArea();counts[quality]+=1
     assert not invalid,invalid[:10]
     connection=sqlite3.connect(path)

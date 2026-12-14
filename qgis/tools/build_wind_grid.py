@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.configs import area
 
 LAYER = area.WIND_LAYER
-CELL_W, CELL_H = 250, 125   # wind cell size in metres; column_id * 250 = left, row_id * 125 = bottom
+CELL_W, CELL_H = 280, 140   # wind cell size in metres; column_id * 250 = left, row_id * 125 = bottom
 
 
 def main(source, target):
