@@ -1,27 +1,26 @@
 """Recalculate selected wind-grid regions and publish a consistent session revision."""
 from dataclasses import dataclass
-from datetime import datetime
 import fcntl
 import hashlib
 import json
 import math
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 
+import numpy as np
 from osgeo import gdal, osr
 
 from src.api.models.point import Point
-from src.services.pet_service import PETService
 from src.services.raster_service import RasterService
 from src.services.scenario_grid import Bounds, ScenarioGrid
-from src.services.shadow_service import ShadowService
 from src.utils.update_qgis_project import update_pet_layer_in_project
+from src.utils.pet_tiles import build_overviews, build_vrt
+from src.configs import area
+from src.services import pet_formulas as pf
 
 
 STATE_FILE = 'pet-scenario.json'
@@ -29,7 +28,7 @@ ALGORITHM_VERSION = 1
 # FillNoData searches 10 PET pixels; allow extra context for hillshade and
 # nearest-neighbour resampling. Regression tests compare buffered vs full runs.
 PROCESSING_BUFFER_METERS = 16
-
+PATCH_NODATA = -9999.0   # same NoData as the tiles; NoData in a patch lets the shared map show through
 
 @dataclass(frozen=True)
 class RasterLayout:
@@ -91,16 +90,24 @@ def normalise_points(points):
 
 
 class LocalPETService:
-    def __init__(self, data_root='/data', sessions_root=None):
-        self.root = Path(data_root)
-        self.sessions = Path(sessions_root) if sessions_root else self.root/'server/sessions'
-        self.grid_path = self.root/'server/wind-speed-calc.geojson'
-        self.inputs = {
-            'dsm': self.root/'dsm.TIF',
-            'bowen': self.root/'raster/br-reproject.tif',
-            'svf': self.root/'raster/svf-reproject-filled.tif',
-            'sun': self.root/'uhi/sun-bbox.tif',
-            'shadow': self.root/'uhi/shadow-pet.tif',
+    def __init__(self, sessions_root=None):
+        self.sessions = Path(sessions_root) if sessions_root else area.SERVER/'sessions'
+        self.grid_path = area.WIND_GRID           # from tools/build_wind_grid.py
+        self.inputs = None                        # set per update from the published run, see _inputs_for()
+
+    @staticmethod
+    def _inputs_for(baseline):
+        """Inputs of the published run: /data/server/<run>.vrt -> /data/zeeland-tiles/<run>/.
+
+        The 3x3 therefore always uses the same run as the map in the app.
+        """
+        run = area.RUNS/Path(baseline).stem
+        return {
+            'dsm': area.DSM,
+            'bowen': area.BOWEN,
+            'svf': run/'svf.vrt',
+            'sun': run/'sun-partial.vrt',
+            'shadow': run/'shadow-pet.vrt',
         }
 
     def layouts(self):
@@ -152,19 +159,15 @@ class LocalPETService:
                                          sameHeight=True, workspace=str(directory))
         timings['objects'] = time.perf_counter()-stage
         stage = time.perf_counter()
-        pet = PETService()
-        sun = str(directory/'sun-pet.tif')
-        pet.calculate_total_pet_sun(paths['sun'], paths['bowen'], paths['svf'], sun, exact_grid=True)
+        values = {name: self._read_values(paths[name]) for name in ('sun', 'bowen', 'svf', 'shadow')}
+        sun_pet = pf.total_pet_sun(values['sun'], values['bowen'], values['svf'])
         timings['sun_pet'] = time.perf_counter()-stage
         stage = time.perf_counter()
-        dt = datetime(2015, 7, 1, 15)
-        shadow = ShadowService().generate_hillshade_maps(paths['dsm'], str(directory),
-                                                         51.498, 3.613, dt, dt)
+        shade = pf.hillshade(paths['dsm'], bounds, layouts['sun'].transform[1])
         timings['hillshade'] = time.perf_counter()-stage
         stage = time.perf_counter()
         raw, filled = str(directory/'pet.tif'), str(directory/'pet-filled.tif')
-        pet.calculate_total_pet_map(shadow, sun, paths['shadow'], raw,
-                                    workspace=str(directory), exact_grid=True)
+        self._write_values(raw, pf.combine(sun_pet, values['shadow'], shade), template=paths['sun'])
         raster.fill_nodata_gdal(raw, filled)
         timings['combine_and_fill'] = time.perf_counter()-stage
         if RasterLayout.read(filled).bounds != bounds:
@@ -205,8 +208,9 @@ class LocalPETService:
             return self._update_locked(points, project, started)
 
     def _update_locked(self, points, project, started):
-        current = normalise_points(points)
-        state, baseline = self._read_project(project)
+        current = normalise_points(points)   
+        state, baseline = self._read_project(project)     
+        self.inputs = self._inputs_for(baseline)
         signature = self._signature(baseline)
         if state and state['signature'] != signature:
             raise ValueError('Calculation inputs changed; initialize a new session before saving')
@@ -242,12 +246,14 @@ class LocalPETService:
         selected = {key for key in selected if grid.cells[key].intersect(coverage)}
         for key in selected:
             target_layout.window(grid.cells[key].intersect(coverage))
-        output = project.parent/f'pet_{uuid.uuid4().hex}_filled.tif'
+        # Zeeland: never copy the shared map. Each recalculated region is saved as a small patch
+        # file in the session folder, and the session map is a VRT: shared map + this session's
+        # patches, later patches on top. The shared tiles are never written to.
+        output = project.parent/f'pet_{uuid.uuid4().hex}.vrt'
+        old_patches = [project.parent/name for name in (state.get('patches', []) if state else [])]
+        new_patches = []
         timings = {}
         try:
-            stage = time.perf_counter()
-            shutil.copyfile(previous, output)
-            timings['copy_previous'] = time.perf_counter()-stage
             regions = grid.regions(selected)
             with tempfile.TemporaryDirectory(prefix='pet-work-', dir=project.parent) as temporary:
                 for index, region in enumerate(regions):
@@ -257,15 +263,20 @@ class LocalPETService:
                     for key, seconds in measured.items():
                         timings[key] = timings.get(key, 0)+seconds
                     stage = time.perf_counter()
-                    self._write_patch(output, patch, core)
+                    patch_file = project.parent/f'patch_{uuid.uuid4().hex}.tif'
+                    new_patches.append(patch_file)
+                    self._write_patch_file(patch, core, patch_file, baseline)
                     timings['write_patch'] = timings.get('write_patch', 0)+time.perf_counter()-stage
-            if RasterLayout.read(output) != target_layout:
-                raise RuntimeError('Session output grid changed unexpectedly')
             stage = time.perf_counter()
-            self._refresh_overviews(output, [region.intersect(coverage) for region in regions])
-            timings['refresh_display'] = time.perf_counter()-stage
+            build_vrt(output, [baseline, *old_patches, *new_patches], nodata=PATCH_NODATA)
+            timings['build_session_vrt'] = time.perf_counter()-stage
+            result = RasterLayout.read(output)
+            if (result.width, result.height, result.transform) != (
+                    target_layout.width, target_layout.height, target_layout.transform):
+                raise RuntimeError('Session output grid changed unexpectedly')
             new_state = {'signature': signature, 'points': current, 'order': list(current),
-                         'raster': output.name}
+                         'raster': output.name,
+                         'patches': [p.name for p in (*old_patches, *new_patches)]}
             stage = time.perf_counter()
             # State and published raster pointer share ONE atomic QGZ replacement.
             update_pet_layer_in_project(str(project), str(output), output.stem,
@@ -273,47 +284,70 @@ class LocalPETService:
             timings['publish'] = time.perf_counter()-stage
         except Exception:
             output.unlink(missing_ok=True)
+            for patch_file in new_patches:
+                patch_file.unlink(missing_ok=True)
             raise
         timings['total'] = time.perf_counter()-started
         return {'status': 'success', 'message': f'Updated {len(selected)} grid cells',
                 'output': str(output), 'updated_cells': [list(key) for key in sorted(selected)],
                 'timings_seconds': timings}
 
+    
     @staticmethod
-    def _refresh_overviews(output, regions):
-        """Refresh copied internal display overviews only over changed regions."""
-        raster = gdal.Open(str(output))
-        count = raster.GetRasterBand(1).GetOverviewCount()
-        raster = None
-        if not count:
-            return
-        for region in regions:
-            # GDAL 3.10's Python binding lacks partial-refresh options. Its CLI
-            # rounds the requested extent to the existing overview pixel grid.
-            # Omit -r so GDAL preserves the existing overview resampling method.
-            subprocess.run(['gdaladdo','--partial-refresh-from-projwin',
-                str(region.left),str(region.top),str(region.right),str(region.bottom),
-                str(output)],check=True,capture_output=True,text=True)
+    def _read_values(path):
+        """Band 1 of a raster as a float32 numpy array, NaN where NoData."""
+        ds = gdal.Open(str(path))
+        band = ds.GetRasterBand(1)
+        values = band.ReadAsArray().astype('float32')
+        nodata = band.GetNoDataValue()
+        if nodata is not None:
+            values[values == nodata] = np.nan
+        ds = None
+        return values
 
     @staticmethod
-    def _write_patch(output, patch, core):
+    def _write_values(path, values, template):
+        """Write a numpy array (NaN = NoData) as a GeoTIFF on the pixel grid of `template`."""
+        source = gdal.Open(str(template))
+        target = gdal.GetDriverByName('GTiff').Create(str(path), source.RasterXSize, source.RasterYSize,
+                                                      1, gdal.GDT_Float32)
+        target.SetGeoTransform(source.GetGeoTransform())
+        target.SetProjection(source.GetProjection())
+        band = target.GetRasterBand(1)
+        band.SetNoDataValue(PATCH_NODATA)
+        band.WriteArray(np.where(np.isnan(values), PATCH_NODATA, values).astype('float32'))
+        target = source = None
+
+    @staticmethod
+    def _write_patch_file(patch, core, path, baseline):
+        """Cut the recalculated core out of the patch and save it as its own small GeoTIFF."""
+        layout = RasterLayout.read(patch)
+        x, y, w, h = layout.window(core)
         source = gdal.Open(str(patch))
-        target = gdal.Open(str(output), gdal.GA_Update)
-        sx, sy, w, h = RasterLayout.read(patch).window(core)
-        tx, ty, _, _ = RasterLayout.read(output).window(core)
-        source_band, target_band = source.GetRasterBand(1), target.GetRasterBand(1)
-        values = source_band.ReadAsArray(sx, sy, w, h)
-        # Preserve the target's NoData convention, rather than introducing a
-        # second sentinel that would be rendered as a real temperature.
-        source_nodata, target_nodata = source_band.GetNoDataValue(), target_band.GetNoDataValue()
-        if source_nodata != target_nodata:
-            if target_nodata is None:
-                raise ValueError('Baseline PET must declare its NoData value')
-            values[values == source_nodata] = target_nodata
-        if target_band.WriteArray(values, tx, ty) != gdal.CE_None:
-            raise RuntimeError('Failed to write the calculated PET patch')
-        for key in list(target_band.GetMetadata()):
-            if key.startswith('STATISTICS_'):
-                target_band.SetMetadataItem(key, None)
-        target.FlushCache()
-        source = target = None
+        band = source.GetRasterBand(1)
+        values = band.ReadAsArray(x, y, w, h).astype('float32')
+        nodata = band.GetNoDataValue()
+        if nodata is not None:
+            values[values == nodata] = PATCH_NODATA
+        values[~np.isfinite(values)] = PATCH_NODATA
+        # Keep the shared map's NoData (water, outside Zeeland): the 3x3 fill must not bleed into it.
+        base_layout = RasterLayout.read(baseline)
+        bx, by, bw, bh = base_layout.window(core)
+        base = gdal.Open(str(baseline))
+        base_band = base.GetRasterBand(1)
+        base_values = base_band.ReadAsArray(bx, by, bw, bh)
+        base_nodata = base_band.GetNoDataValue()
+        if base_nodata is not None:
+            values[base_values == base_nodata] = PATCH_NODATA
+        values[~np.isfinite(base_values)] = PATCH_NODATA
+        base = None
+        target = gdal.GetDriverByName('GTiff').Create(str(path), w, h, 1, gdal.GDT_Float32,
+                                                      ['TILED=YES', 'COMPRESS=DEFLATE'])
+        target.SetGeoTransform((core.left, layout.transform[1], 0, core.top, 0, layout.transform[5]))
+        target.SetProjection(source.GetProjection())
+        out_band = target.GetRasterBand(1)
+        out_band.SetNoDataValue(PATCH_NODATA)
+        if out_band.WriteArray(values) != gdal.CE_None:
+            raise RuntimeError('Failed to write the PET patch')
+        target = source = None
+        build_overviews(path)   # NEAREST, like the tiles, so zoomed-out views stay correct
