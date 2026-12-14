@@ -35,8 +35,10 @@ from src.services import pet_formulas as pf
 NODATA = -9999.0
 
 # Zone grid: 140 x 280 m cells on a fixed lattice (same cell size and lattice as the 2 m run).
-CELL_W, CELL_H = 140, 280
-ORIGIN_X, ORIGIN_Y = 2000, 427350   # NW of Zeeland, so tile numbers are positive
+CELL_W, CELL_H = area.CELL_W, area.CELL_H
+ORIGIN_X, ORIGIN_Y = area.ORIGIN_X, area.ORIGIN_Y
+HALO_M = 16   # metres of context around a tile (0 = no margin, for the seam version)
+SEAM_M = 16   # seam pass: width of the strip fixed along each tile edge, and the context read around it
 
 @dataclass(frozen=True)
 class Box:
@@ -170,44 +172,99 @@ def fill_nodata(values, bounds, resolution, distance_px):
     return filled
 
 
-def calculate_tile(tile, resolution, boundary_layer, svf_source, path):
-    """Calculate one tile (plus halo) and write only the tile itself to `path`."""
-    work = tile.expand(CELL_W, CELL_H)                    # one grid cell of context on every side
+def burn_objects(objects, dsm, bowen, vegetation, work, resolution, workspace):
+    """Burn placed objects (trees) into the inputs, the way the original update does it.
+
+    DSM: a cloud of leaf points at the object's height (the same cloud every time, seeded by its id).
+    Bowen: 0.4 within 3 m. Vegetation: 1 within 3 m, so the cell's vegetation share, and with it
+    the air temperature, change too. Needs QGIS (RasterService), so it is only imported here.
+    """
+    from src.api.models.point import Point
+    from src.services.raster_service import RasterService
+    raster = RasterService()
+    points = [Point(**o) for o in objects]
+    files = {}
+    for name, values, res in (('dsm', dsm, resolution/2), ('bowen', bowen, resolution),
+                              ('vegetation', vegetation, resolution)):
+        folder = Path(workspace)/name            # one folder per burn: the burns write helper files
+        folder.mkdir(parents=True, exist_ok=True)
+        files[name] = folder/f'{name}.tif'
+        ds = to_gdal(values, work, res, path=files[name])
+        ds = None
+    raster.burn_points_to_raster_pixel_cloud(str(files['dsm']), points,
+                                             workspace=str(files['dsm'].parent), stable_foliage=True)
+    raster.burn_points_to_raster(str(files['bowen']), points, height=0.4, sameHeight=True,
+                                 workspace=str(files['bowen'].parent))
+    raster.burn_points_to_raster(str(files['vegetation']), points, height=1.0, sameHeight=True,
+                                 workspace=str(files['vegetation'].parent))
+    result = []
+    for name in ('dsm', 'bowen', 'vegetation'):
+        ds = gdal.Open(str(files[name]))
+        values = ds.GetRasterBand(1).ReadAsArray().astype('float32')
+        values[values == NODATA] = np.nan
+        ds = None
+        result.append(values)
+    return tuple(result)
+
+
+def calculate_area(box, resolution, boundary_layer, svf_source, halo_m=HALO_M, objects=None, workspace=None):
+    """PET for `box` (whole grid cells) from the source data, read with `halo_m` of context.
+
+    The one calculation behind both the map (a tile) and the tree update (the cells around
+    placed objects). `objects`: placed trees as dicts (id, x, y, radius, height, ...); they are
+    burned into the DSM, Bowen and vegetation first, then everything is calculated from scratch.
+    Returns arrays on `box` (NaN = NoData): 'pet' (masked as in the map), 'svf', 'sun-partial',
+    'shadow-pet', 'shadow-partial', 't-a'.
+    """
+    work = box.expand(halo_m, halo_m)                     # context for the pixel steps (SVF fill, hillshade)
     dsm_resolution = resolution / 2                       # elevation at twice the PET detail, as main and the 2 m run do
     classes = warp(area.LGN, work, resolution, 'near', gdal.GDT_Int16)
     land = np.isfinite(classes) & (classes > 0)                                             # LGN: only the land mask
-    bowen = np.where(land, warp(area.BOWEN, work, resolution, 'near'), np.nan).astype('float32')
-    vegetation = np.where(land, warp(area.VEGETATION, work, resolution, 'average'), np.nan).astype('float32')
+    bowen = warp(area.BOWEN, work, resolution, 'near')
+    vegetation = warp(area.VEGETATION, work, resolution, 'average')
+    dsm = warp(area.DSM, work, dsm_resolution, 'average')
+    if objects:
+        dsm, bowen, vegetation = burn_objects(objects, dsm, bowen, vegetation, work, resolution, workspace)
+    bowen = np.where(land, bowen, np.nan).astype('float32')
+    vegetation = np.where(land, vegetation, np.nan).astype('float32')
     svf_raw = warp(svf_source, work, resolution, 'average')
     svf = fill_nodata(svf_raw, work, resolution, distance_px=max(1, round(10/resolution)))  # 10 m search
-    dsm = warp(area.DSM, work, dsm_resolution, 'average')
 
-    sun_partial, shadow_partial, t_a = zonal_partial_pet(vegetation, svf_raw, resolution, wind_cells(work, resolution))
+    # From here on only `box` itself: the per-cell part needs whole cells, and `box` is whole cells.
+    h = round(halo_m/resolution)
+    core = (slice(h, land.shape[0]-h), slice(h, land.shape[1]-h))
+    land, bowen, vegetation, svf_raw, svf = land[core], bowen[core], vegetation[core], svf_raw[core], svf[core]
+
+    sun_partial, shadow_partial, t_a = zonal_partial_pet(vegetation, svf_raw, resolution, wind_cells(box, resolution))
     sun_pet = pf.total_pet_sun(sun_partial, bowen, svf)
     shadow_pet = pf.total_pet_shadow(shadow_partial, svf, t_a)
-    shade = pf.hillshade(to_gdal(dsm, work, dsm_resolution), work, resolution)
+    shade = pf.hillshade(to_gdal(dsm, work, dsm_resolution), work, resolution)[core]
     pet = pf.combine(sun_pet, shadow_pet, shade)
 
-    # Keep only the tile (drop the halo) and mask what is not supported land in Zeeland.
-    hx, hy = round(CELL_W/resolution), round(CELL_H/resolution)
-    core = (slice(hy, pet.shape[0]-hy), slice(hx, pet.shape[1]-hx))
-    keep = (boundary_mask(boundary_layer, tile, resolution) & land[core]
-        & np.isfinite(pet[core]) & (svf[core] >= 0) & (svf[core] <= 1))
-    result = np.where(keep, pet[core], np.nan).astype('float32')
-    # Intermediate layers for the 3x3 update (local_pet_service.py), on the same grid as the PET tile.
-    # Written before the PET tile, so a finished PET tile always has its three intermediate tiles.
-    for name, values in (('svf', svf), ('sun-partial', sun_partial), ('shadow-pet', shadow_pet)):
+    # Mask what is not supported land in Zeeland.
+    keep = (boundary_mask(boundary_layer, box, resolution) & land
+        & np.isfinite(pet) & (svf >= 0) & (svf <= 1))
+    return {'pet': np.where(keep, pet, np.nan).astype('float32'), 'svf': svf,
+            'sun-partial': sun_partial, 'shadow-pet': shadow_pet,
+            'shadow-partial': shadow_partial, 't-a': t_a}
+
+
+def calculate_tile(tile, resolution, boundary_layer, svf_source, path, halo_m=HALO_M):
+    """Calculate one tile (plus halo) and write only the tile itself to `path`."""
+    layers = calculate_area(tile, resolution, boundary_layer, svf_source, halo_m)
+    # Intermediate layers (svf, sun-partial, shadow-pet, shadow-partial, t-a), on the same grid as the PET tile.
+    # Written before the PET tile, so a finished PET tile always has its intermediate tiles.
+    for name in ('svf', 'sun-partial', 'shadow-pet'):
         extra = path.parent.parent/f'tiles-{name}'/path.name
         extra.parent.mkdir(exist_ok=True)
-        ds = to_gdal(values[core].astype('float32'), tile, resolution, path=extra, options=TILE_OPTIONS)
+        ds = to_gdal(layers[name].astype('float32'), tile, resolution, path=extra, options=TILE_OPTIONS)
         ds = None
     partial = path.with_name(path.stem + '.partial.tif')
-    ds = to_gdal(result, tile, resolution, path=partial, options=TILE_OPTIONS)
+    ds = to_gdal(layers['pet'], tile, resolution, path=partial, options=TILE_OPTIONS)
     ds = None
     build_overviews(partial)
     partial.replace(path)
-    return int(keep.sum())
-
+    return int(np.isfinite(layers['pet']).sum())
 
 # ---------- tile list, run, report ----------
 
@@ -243,7 +300,7 @@ def save(path, value):
     partial.replace(path)
 
 
-def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
+def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0, halo_m=HALO_M):
     """Calculate a PET run in the folder `out`, or resume it; returns the summary that is also in report.json.
 
     resolution: PET pixel size in metres (1 or 2). tile_m: tile size in metres (multiple of 280).
@@ -254,6 +311,8 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
         raise ValueError('resolution must be 1 or 2 (metres)')
     if tile_m % CELL_H or tile_m % CELL_W:
         raise ValueError('tile_m must be a multiple of 140 and 280, e.g. 2800')
+    if halo_m < 0 or halo_m % resolution:
+        raise ValueError('halo_m must be >= 0 and a whole number of pixels')
     gdal.UseExceptions()
     gdal.SetCacheMax(256*1024**2)
 
@@ -268,12 +327,11 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
 
     report_path = out/'report.json'
     report = json.loads(report_path.read_text()) if report_path.exists() else {
-        'resolution_m': resolution, 'tile_m': tile_m, 'bbox': bbox,
+        'resolution_m': resolution, 'tile_m': tile_m, 'halo_m': halo_m, 'bbox': bbox,
         'wind_placeholder_m_s': pf.WIND_PLACEHOLDER, 'wind_source': str(area.WIND),
         'bowen_source': str(area.BOWEN), 'vegetation_source': str(area.VEGETATION), 'tiles': {}}
-    if (report['resolution_m'], report['tile_m']) != (resolution, tile_m):
-        raise ValueError(f'{out} holds a {report["resolution_m"]} m / {report["tile_m"]} m run; use a new folder')
-    print(f'{len(tiles)} tiles with land, {len(report["tiles"])} already done', flush=True)
+    if (report['resolution_m'], report['tile_m'], report.get('halo_m')) != (resolution, tile_m, halo_m):
+        raise ValueError(f'{out} holds a run with other settings; use a new folder')
 
     new = 0
     for col, row, box in tiles:
@@ -284,7 +342,7 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
         if max_tiles and new >= max_tiles:
             break
         started = time.perf_counter()
-        supported = calculate_tile(box, resolution, layer, svf_source, path)
+        supported = calculate_tile(box, resolution, layer, svf_source, path, halo_m)
         report['tiles'][name] = {'bounds': [box.left, box.bottom, box.right, box.top],
                                  'seconds': round(time.perf_counter()-started, 1),
                                  'supported_pixels': supported,
@@ -309,5 +367,100 @@ def generate(out, resolution, tile_m=2800, bbox=None, max_tiles=0):
         'supported_km2': round(sum(t['supported_pixels'] for t in rows)*resolution**2/1e6, 2),
         'peak_memory_mib': max((t['peak_memory_mib'] for t in rows), default=0),
     }
+    save(report_path, report)
+    return report['summary']
+
+# ---------- seam pass (pass 2 of a run made with halo_m = 0) ----------
+
+def read_tile(path):
+    ds = gdal.Open(str(path))
+    values = ds.GetRasterBand(1).ReadAsArray().astype('float32')
+    values[values == NODATA] = np.nan
+    return values
+
+
+def write_tile(values, tile, resolution, path, overviews=False):
+    """Write a whole tile again, safely: to .partial.tif first, then replace the old file."""
+    partial = path.with_name(path.stem + '.partial.tif')
+    ds = to_gdal(values, tile, resolution, path=partial, options=TILE_OPTIONS)
+    ds = None
+    if overviews:
+        build_overviews(partial)
+    partial.replace(path)
+
+
+def strip_pet(core, resolution, boundary_layer, svf_source, cells):
+    """PET for one strip `core` (inside a tile), read with SEAM_M of context on every side.
+
+    Only the pixel steps (SVF fill, hillshade) need the context. The per-cell values come
+    from pass 1 (`cells`): a strip is too narrow for whole cells, and they were already correct.
+    """
+    work = core.expand(SEAM_M, SEAM_M)
+    h = round(SEAM_M/resolution)
+    def inner(a):
+        return a[h:a.shape[0]-h, h:a.shape[1]-h]
+    svf_raw = warp(svf_source, work, resolution, 'average')
+    svf = inner(fill_nodata(svf_raw, work, resolution, distance_px=max(1, round(10/resolution))))
+    dsm = warp(area.DSM, work, resolution/2, 'average')
+    shade = inner(pf.hillshade(to_gdal(dsm, work, resolution/2), work, resolution))
+    classes = warp(area.LGN, core, resolution, 'near', gdal.GDT_Int16)
+    land = np.isfinite(classes) & (classes > 0)
+    bowen = np.where(land, warp(area.BOWEN, core, resolution, 'near'), np.nan).astype('float32')
+    sun_pet = pf.total_pet_sun(cells['sun-partial'], bowen, svf)
+    shadow_pet = pf.total_pet_shadow(cells['shadow-partial'], svf, cells['t-a'])
+    pet = pf.combine(sun_pet, shadow_pet, shade)
+    keep = (boundary_mask(boundary_layer, core, resolution) & land
+        & np.isfinite(pet) & (svf >= 0) & (svf <= 1))
+    return np.where(keep, pet, np.nan).astype('float32'), svf, shadow_pet
+
+
+def fix_seams(tile, path, resolution, boundary_layer, svf_source):
+    """Recalculate the strips along a tile's four edges and patch them into its files."""
+    run = path.parent.parent
+    layers = {name: read_tile(run/f'tiles-{name}'/path.name)
+              for name in ('svf', 'shadow-pet', 'sun-partial', 'shadow-partial', 't-a')}
+    pet = read_tile(path)
+    rows, cols = pet.shape
+    h = round(SEAM_M/resolution)
+    s = h*resolution
+    edges = (
+        (Box(tile.left, tile.top-s, tile.right, tile.top), (slice(0, h), slice(0, cols))),                # top
+        (Box(tile.left, tile.bottom, tile.right, tile.bottom+s), (slice(rows-h, rows), slice(0, cols))),  # bottom
+        (Box(tile.left, tile.bottom, tile.left+s, tile.top), (slice(0, rows), slice(0, h))),              # left
+        (Box(tile.right-s, tile.bottom, tile.right, tile.top), (slice(0, rows), slice(cols-h, cols))),    # right
+    )
+    for core, window in edges:
+        cells = {name: layers[name][window] for name in ('sun-partial', 'shadow-partial', 't-a')}
+        pet[window], layers['svf'][window], layers['shadow-pet'][window] = strip_pet(
+            core, resolution, boundary_layer, svf_source, cells)
+    for name in ('svf', 'shadow-pet'):          # the 3x3 update reads these, so they get the fix too
+        write_tile(layers[name], tile, resolution, run/f'tiles-{name}'/path.name)
+    write_tile(pet, tile, resolution, path, overviews=True)
+
+
+def seam_pass(out):
+    """Pass 2: fix the seams of every finished tile of the run in `out`; returns the summary."""
+    gdal.UseExceptions()
+    out = Path(out)
+    report_path = out/'report.json'
+    report = json.loads(report_path.read_text())
+    if report.get('halo_m') != 0:
+        raise ValueError(f'{out} was not calculated without a margin (--halo-m 0)')
+    resolution = report['resolution_m']
+    boundary = ogr.Open(str(area.BOUNDARY))
+    layer = boundary.GetLayer()
+    svf_source = svf_vrt(out)
+    report.setdefault('seams_done', [])
+    for name, info in sorted(report['tiles'].items()):
+        if name in report['seams_done']:
+            continue
+        started = time.perf_counter()
+        fix_seams(Box(*info['bounds']), out/'tiles'/name, resolution, layer, svf_source)
+        info['seam_seconds'] = round(time.perf_counter()-started, 1)
+        report['seams_done'].append(name)
+        save(report_path, report)
+        print(f'{name}: seams fixed in {info["seam_seconds"]} s', flush=True)
+    report['summary']['seam_seconds'] = round(sum(t.get('seam_seconds', 0) for t in report['tiles'].values()))
+    report['summary']['seam_peak_memory_mib'] = peak_memory_mib()
     save(report_path, report)
     return report['summary']
