@@ -97,3 +97,35 @@ class ScenarioGrid:
             completed.extend(active.values())
             active, previous_row = new, row
         return completed + list(active.values())
+
+
+
+class _LatticeCells:
+    """grid.cells[(col, row)] -> Bounds, calculated instead of looked up."""
+    def __init__(self, grid):
+        self.grid = grid
+
+    def __getitem__(self, key):
+        col, row = key
+        g = self.grid
+        return Bounds(g.west+col*g.width, g.north-(row+1)*g.height,
+                      g.west+(col+1)*g.width, g.north-row*g.height)
+
+
+class LatticeGrid:
+    """Fixed lattice: cells, neighbours and bounds by arithmetic, no grid file to load."""
+    def __init__(self, west, north, width, height):
+        self.west, self.north = west, north
+        self.width, self.height = width, height
+        self.cells = _LatticeCells(self)
+
+    def locate(self, x, y):
+        # Same edge rule as ScenarioGrid: shared vertical edges belong to the east cell, horizontal to the south.
+        return (math.floor((x-self.west)/self.width),
+                math.floor((self.north-y)/self.height))
+
+    def neighbours(self, x, y):
+        col, row = self.locate(x, y)
+        return {(col+dx, row+dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+
+    regions = ScenarioGrid.regions   # merging cells into rectangles works the same way
