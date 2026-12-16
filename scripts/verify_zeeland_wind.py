@@ -46,7 +46,7 @@ def main():
     (OUT/'verification.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     report=['# Zeeland wind map processing record','',
         'The province-wide batch uses the unchanged main WindService, wind from west, and a shared '
-        '250 m wide × 125 m tall RD grid. Only local source imports and batch orchestration are external '
+        '140 m wide × 280 m tall RD grid. Only local source imports and batch orchestration are external '
         'to the application. The four tested tiles are reused; other tiles use the recorded AHN5 links '
         'and current BAG/BGT feature selections.','',
         f"Completed tiles: {len(completed)} of {len(state['tiles'])}. Candidate-land output coverage: {area/1e6:.6f} km². "
