@@ -9,6 +9,9 @@ reference layers and publishing any saved intermediate rasters.
 from pathlib import Path
 import shutil
 import sys
+import xml.etree.ElementTree as ET
+
+from osgeo import gdal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.configs.preflight import init_qgis
@@ -25,6 +28,40 @@ SAVED_LAYERS = (
 )
 
 
+OVERVIEW_LEVELS = [2, 4, 8, 16, 32, 64, 128]   # 1 m -> 128 m: the whole of Zeeland in ~570 x 570 pixels
+
+
+def served_vrt(vrt, target):
+    """The published map: one VRT straight over the run's tiles, with overviews across all tiles.
+
+    Zoomed out, QGIS Server reads the overviews instead of rounding tile by tile,
+    so no lines show along the tile edges. The tiles stay the only copy of the map.
+    The overviews are only rebuilt when a tile is newer than them.
+    """
+    vrt, target = Path(vrt), Path(target)
+    root = ET.parse(vrt).getroot()
+    tiles = [(vrt.parent/e.text if e.get('relativeToVRT') == '1' else Path(e.text)).resolve()
+             for e in root.iter('SourceFilename')]
+    if not tiles:
+        raise SystemExit(f'{vrt} lists no tiles')
+    overviews = target.with_name(target.name + '.ovr')
+    newest = max(t.stat().st_mtime for t in tiles)
+    if target.is_file() and overviews.is_file() and overviews.stat().st_mtime >= newest:
+        print(f'Using existing {target} and its overviews')
+        return target
+    overviews.unlink(missing_ok=True)              # overviews of an older run would not match
+    build_vrt(target, tiles)
+    gdal.UseExceptions()
+    for key, value in [('COMPRESS_OVERVIEW', 'DEFLATE'), ('PREDICTOR_OVERVIEW', '3'),
+                       ('BIGTIFF_OVERVIEW', 'YES'), ('GDAL_NUM_THREADS', 'ALL_CPUS')]:
+        gdal.SetConfigOption(key, value)
+    print(f'Building overviews for {target} ...', flush=True)
+    ds = gdal.Open(str(target))
+    ds.BuildOverviews('NEAREST', OVERVIEW_LEVELS, callback=gdal.TermProgress_nocb)
+    ds = None
+    return target
+
+
 def main(vrt):
     app = init_qgis()
     from qgis.core import QgsProject, QgsRasterLayer
@@ -39,7 +76,7 @@ def main(vrt):
     run = Path(vrt).resolve().parent
     if not Path(vrt).is_file():
         raise SystemExit(f'PET mosaic does not exist: {vrt}')
-    served = build_vrt(SERVER/f'{run.name}.vrt', [Path(vrt).resolve()])
+    served = served_vrt(Path(vrt).resolve(), SERVER/f'{run.name}.vrt')
     layer = QgsRasterLayer(str(served), 'pet-version-1')
     if not layer.isValid():
         raise SystemExit(f'QGIS cannot open {vrt}')
@@ -85,4 +122,3 @@ if __name__ == '__main__':
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     main(sys.argv[1])
-

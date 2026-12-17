@@ -27,8 +27,8 @@ def main():
         assert geometry.GetGeometryName()=='MULTIPOLYGON'
         if not geometry.IsValid():invalid.append(f.GetFID())
         xmin,xmax,ymin,ymax=geometry.GetEnvelope()
-        x=f.GetField('column_id')*250;y=f.GetField('row_id')*125
-        assert xmin>=x-1e-5 and xmax<=x+250+1e-5 and ymin>=y-1e-5 and ymax<=y+125+1e-5
+        x=2000+f.GetField('column_id')*140;top=427350-f.GetField('row_id')*280   # area.ORIGIN_X/Y, CELL_W/H
+        assert xmin>=x-1e-5 and xmax<=x+140+1e-5 and ymin>=top-280-1e-5 and ymax<=top+1e-5
         area+=geometry.GetArea();counts[quality]+=1
     assert not invalid,invalid[:10]
     connection=sqlite3.connect(path)
@@ -46,7 +46,7 @@ def main():
     (OUT/'verification.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     report=['# Zeeland wind map processing record','',
         'The province-wide batch uses the unchanged main WindService, wind from west, and a shared '
-        '250 m wide × 125 m tall RD grid. Only local source imports and batch orchestration are external '
+        '140 m wide × 280 m tall RD grid. Only local source imports and batch orchestration are external '
         'to the application. The four tested tiles are reused; other tiles use the recorded AHN5 links '
         'and current BAG/BGT feature selections.','',
         f"Completed tiles: {len(completed)} of {len(state['tiles'])}. Candidate-land output coverage: {area/1e6:.6f} km². "

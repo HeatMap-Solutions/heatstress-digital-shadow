@@ -23,7 +23,7 @@ def main():
     parser.add_argument('--tile-m', type=int, default=2800, help='tile size in metres (multiple of 280)')
     parser.add_argument('--bbox', help='only tiles touching left,bottom,right,top (RD New metres)')
     parser.add_argument('--max-tiles', type=int, default=0, help='stop after this many new tiles (timing sample)')
-    parser.add_argument('--halo-m', type=int, default=16, help='context around each tile in metres (0 = no margin)')
+    parser.add_argument('--halo-m', type=int, default=0, help='context around each tile in metres (0 = none needed)')
     args = parser.parse_args()
     bbox = [float(v) for v in args.bbox.split(',')] if args.bbox else None
     try:
