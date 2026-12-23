@@ -106,7 +106,7 @@ def hillshade(dsm, bounds, pet_resolution):
     azimuth, altitude = sun_position()
     shade = gdal.DEMProcessing('', dsm if isinstance(dsm, gdal.Dataset) else str(dsm), 'hillshade',
                                format='MEM', zFactor=1.0, azimuth=azimuth, altitude=altitude,
-                               computeEdges=False)
+                               computeEdges=True)
     aligned = gdal.Warp('', shade, format='MEM', xRes=pet_resolution, yRes=pet_resolution,
                         outputBounds=(bounds.left, bounds.bottom, bounds.right, bounds.top), resampleAlg='near')
     band = aligned.GetRasterBand(1)

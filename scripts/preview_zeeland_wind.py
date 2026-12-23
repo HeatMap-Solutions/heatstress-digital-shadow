@@ -70,7 +70,7 @@ def main():
     painter.setPen(QColor('#18262e'));font=QFont('DejaVu Sans',22);font.setBold(True);painter.setFont(font)
     painter.drawText(35,43,'Zeeland wind map — west wind')
     painter.setFont(QFont('DejaVu Sans',12))
-    painter.drawText(35,75,f"Map snapshot: {snapshot_tiles} / {len(state['tiles'])} tiles | 250 × 125 m cells | Raw model values")
+    painter.drawText(35,75,f"Map snapshot: {snapshot_tiles} / {len(state['tiles'])} tiles | 280 × 140 m cells | Raw model values")
     painter.fillRect(0,1500,1400,150,QColor('white'))
     x=35
     for low,high,color in zip(breaks[:-1],breaks[1:],colors):
