@@ -1,7 +1,9 @@
 """Acquire the pinned Zeeland PET inputs and prepare them for one map run."""
 
 from contextlib import contextmanager
+from email.utils import parsedate_to_datetime
 import fcntl
+import math
 import hashlib
 from http.client import IncompleteRead
 import json
@@ -18,12 +20,12 @@ import numpy as np
 from osgeo import gdal, ogr, osr
 
 from src.configs import area
-from src.services.pet_map_service import Box, CELL_H, CELL_W, NODATA, PetInputs, tile_list
+from src.services.pet_map_service import Box, CELL_H, CELL_W, NODATA, PetInputs, legacy_inputs, tile_list
 from tools.build_wind_grid import main as build_wind_grid
 
 INVENTORY_FILE = Path(area.__file__).with_name('zeeland_pet_sources.json')
 RUN_INPUTS = 'inputs'
-SETUP_VERSION = 1
+SETUP_VERSION = 2
 LGN_MEMBER = 'LGN2018/LGN2018.tif'
 LGN_BOUNDS = Box(13340, 357350, 77880, 421470)
 PAVED = (18, 19, 24, 25, 26, 27)
@@ -65,9 +67,24 @@ def cache_is_valid(path, entry, stamp_path):
     return True
 
 
+def rate_limit_delay(header, attempt):
+    """Retry-After can be a number of seconds or an HTTP date."""
+    value = (header or '').strip()
+    if value.isascii() and value.isdigit() and len(value) <= 9:
+        return int(value)
+    try:
+        retry_at = parsedate_to_datetime(value)
+        if retry_at.tzinfo:
+            return max(0, math.ceil(retry_at.timestamp() - time.time()))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return 30 * 2 ** attempt
+
+
 def fetch_to_file(partial, entry, source, name):
     """Stream one file, verify its bytes, and retry temporary connection failures."""
     for attempt in range(3):
+        delay = 2 ** attempt
         try:
             print(f'Fetching {name}', flush=True)
             digest = hashlib.sha256()
@@ -85,13 +102,19 @@ def fetch_to_file(partial, entry, source, name):
                 raise ValueError(f'{name} differs from the pinned SHA-256 checksum')
             return
         except HTTPError as error:
+            error.close()
             transient = error.code in (408, 429) or 500 <= error.code < 600
             if not transient or attempt == 2:
                 raise ValueError(f'Could not download {name} (HTTP {error.code})') from None
+            if error.code == 429:
+                delay = rate_limit_delay((error.headers or {}).get('Retry-After'), attempt)
+                if delay > 900:
+                    raise ValueError(f'{name} rate limited (HTTP 429). Resume after {delay} seconds') from None
+                print(f'{name} rate limited (HTTP 429). Retrying in {delay} seconds', flush=True)
         except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
             if attempt == 2:
                 raise ValueError(f'Could not download {name} ({type(error).__name__})') from None
-        time.sleep(2 ** attempt)
+        time.sleep(delay)
 
 
 def download(path, entry, source, label, *, existing=None):
@@ -161,6 +184,18 @@ def require_wind(path):
     if not {'column_id', 'row_id', 'u_1_2', 'quality'} <= fields:
         raise ValueError(f'Wind GeoPackage requires column_id, row_id, u_1_2 and quality: {path}')
 
+    # Coastal cells may be clipped to land but must stay inside their lattice cell.
+    for feature in layer:
+        col, row = feature['column_id'], feature['row_id']
+        geometry = feature.GetGeometryRef()
+        if not isinstance(col, int) or not isinstance(row, int) or not geometry or geometry.IsEmpty():
+            raise ValueError(f'Wind cell needs integer indices and a geometry: {path}')
+        left, top = area.ORIGIN_X + col*CELL_W, area.ORIGIN_Y - row*CELL_H
+        xmin, xmax, ymin, ymax = geometry.GetEnvelope()
+        if (xmin < left - 1e-6 or xmax > left + CELL_W + 1e-6
+                or ymin < top - CELL_H - 1e-6 or ymax > top + 1e-6):
+            raise ValueError(f'Wind cell ({col}, {row}) is outside the {CELL_W} x {CELL_H} m PET grid')
+
 
 def zip_raster(path, member):
     return f'/vsizip/{path.resolve()}/{member}'
@@ -213,14 +248,26 @@ def run_inputs(folder, lgn):
                      folder/'vegetation.tif', folder/'wind.gpkg', folder/'svf.vrt')
 
 
-def prepare(out, resolution, tile_m, bbox):
+def published_inputs(out):
+    """Resolve the same files as generation without downloading during an edit."""
+    folder = out/RUN_INPUTS
+    if not folder.exists():
+        return legacy_inputs(out)
+    record = json.loads((folder/'ready.json').read_text())['run']
+    if record['setup_version'] != SETUP_VERSION:
+        raise ValueError('Regenerate this map with the current wind grid before editing')
+    archive = area.SOURCE/'pet-sources'/record['inventory']/'LGN2018.zip'
+    return run_inputs(folder, zip_raster(archive, LGN_MEMBER))
+
+
+def prepare(out, resolution, tile_m, bbox, halo_m=0):
     """Prepare a fresh run or recover its original inputs after an interruption."""
     gdal.UseExceptions()
     ogr.UseExceptions()
     raw = INVENTORY_FILE.read_bytes()
     inventory = json.loads(raw)
     identity = {'setup_version': SETUP_VERSION, 'inventory': hashlib.sha256(raw).hexdigest(),
-                'resolution': resolution, 'tile_m': tile_m, 'bbox': bbox}
+                'resolution': resolution, 'tile_m': tile_m, 'bbox': bbox, 'halo_m': halo_m}
     cache = area.SOURCE/'pet-sources'/identity['inventory']
     destination = out/RUN_INPUTS
     lgn_archive = cache/'LGN2018.zip'
@@ -260,7 +307,7 @@ def prepare(out, resolution, tile_m, bbox):
         dataset = None
         if not tiles:
             raise ValueError('No Zeeland PET tiles intersect the requested area')
-        work = [box.expand(CELL_W, CELL_H) for _, _, box in tiles] if bbox else None
+        work = [box.expand(max(CELL_W, halo_m), max(CELL_H, halo_m)) for _, _, box in tiles] if bbox else None
         dsm = required_tiles(inventory['ahn3'], work)
         svf = required_tiles(inventory['svf'], work)
         write_mosaic(prepared.dsm, [acquire_dsm(cache, entry) for entry in dsm], 'AHN3 DSM')

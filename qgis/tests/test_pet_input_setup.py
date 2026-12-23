@@ -2,6 +2,8 @@
 
 from contextlib import contextmanager
 import hashlib
+from io import BytesIO
+from urllib.error import HTTPError
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -13,10 +15,12 @@ import uuid
 import zipfile
 
 import numpy as np
+import pytest
+from src.services import pet_input_setup as setup
 from osgeo import gdal, ogr, osr
 
 ROOT = Path(__file__).resolve().parents[1]
-BBOX = '30025,388925,30030,388930'
+BBOX = '30025,388650,30300,389050'
 
 
 def raster(path, resolution, value):
@@ -39,10 +43,10 @@ def write_wind(path):
     for name, kind in [('column_id', ogr.OFTInteger), ('row_id', ogr.OFTInteger),
                        ('u_1_2', ogr.OFTReal), ('quality', ogr.OFTString)]:
         layer.CreateField(ogr.FieldDefn(name, kind))
-    for col in range(119, 123):
-        for row in range(3108, 3114):
-            left, bottom = col*250, row*125
-            right, top = left+250, bottom+125
+    for col in range(199, 205):
+        for row in range(136, 139):
+            left, bottom = 2000+col*140, 427350-(row+1)*280
+            right, top = left+140, bottom+280
             shape = ogr.CreateGeometryFromWkt(
                 f'POLYGON (({left} {bottom},{left} {top},{right} {top},{right} {bottom},{left} {bottom}))')
             feature = ogr.Feature(layer.GetLayerDefn())
@@ -111,7 +115,7 @@ def fixture_files(folder):
     }
 
 
-def run_pet(out, data, inventory, url, bbox=BBOX):
+def run_pet(out, data, inventory, url, bbox=BBOX, limit=0):
     # Override the provider inventory only. Run the normal command, GDAL, and HTTP client.
     command = (
         'from pathlib import Path; import os; '
@@ -124,7 +128,7 @@ def run_pet(out, data, inventory, url, bbox=BBOX):
                         'TEST_PET_SERVER': url, 'PET_LGN2018_URL': f'{url}/LGN2018.zip',
                         'PET_ZEELAND_BOUNDARY_URL': f'{url}/zeeland.geojson', 'KNMI_API_KEY': 'fixture-key'}
     return subprocess.run([sys.executable, '-c', command, '--out', str(out), '--resolution', '1',
-                           '--tile-m', '280', '--bbox', bbox], cwd=ROOT, env=env, text=True,
+                           '--tile-m', '280', '--bbox', bbox, '--max-tiles', str(limit)], cwd=ROOT, env=env, text=True,
                           capture_output=True, timeout=70)
 
 
@@ -158,10 +162,20 @@ def test_pet_cli_fetches_verifies_and_resumes(tmp_path, monkeypatch):
         assert not (out/'tiles').exists()
         files['SVF_rTEST.tif'] = correct
 
+        result = run_pet(out, data, inventory, url, limit=1)
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert json.loads((out/'report.json').read_text())['summary']['tiles_done'] == '1/6'
+        first = next((out/'tiles').glob('*.tif'))
+        stamp = first.stat().st_mtime_ns
+        past_calls = calls.copy()
         result = run_pet(out, data, inventory, url)
         assert result.returncode == 0, result.stderr + result.stdout
-        assert json.loads((out/'report.json').read_text())['summary']['tiles_done'] == '1/1'
-        assert (out/'inputs/wind-grid.geojson').is_file()
+        assert json.loads((out/'report.json').read_text())['summary']['tiles_done'] == '6/6'
+        assert first.stat().st_mtime_ns == stamp and calls == past_calls
+        grid = json.loads((out/'inputs/wind-grid.geojson').read_text())
+        cell = grid['features'][0]['properties']
+        assert (cell['left'], cell['bottom'], cell['right'], cell['top']) == (29860, 388990, 30000, 389270)
+        assert cell['row_index'] == 136
         assert gdal.Open(str(out/'pet.vrt')).ReadAsArray().max() > 0
         bowen = gdal.Open(str(out/'inputs/bowen.tif'))
         assert np.unique(bowen.ReadAsArray()).tolist() == [bowen.GetRasterBand(1).GetNoDataValue(), 3.0]
@@ -199,8 +213,81 @@ def test_pet_cli_fetches_verifies_and_resumes(tmp_path, monkeypatch):
         from src.configs import area
         from src.services.local_pet_service import LocalPETService
 
+        monkeypatch.setattr(area, 'SOURCE', data/'zeeland')
         monkeypatch.setattr(area, 'RUNS', data/'zeeland-tiles')
         service = LocalPETService(sessions_root=sessions)
         update = service.update([Point(id='test-tree', x=30150, y=388865, height=10, radius=5,
                                        geometry='circle')], session_id)
-        assert update['status'] == 'success' and update['updated_cells']
+        assert update['status'] == 'success' and len(update['updated_cells']) == 9
+        original = gdal.Open(str(out/'pet.vrt')).ReadAsArray()
+        edited = gdal.Open(update['output']).ReadAsArray()
+        assert np.any(original != edited)
+        np.testing.assert_array_equal(original[:, 420:], edited[:, 420:])
+        deleted = service.update([], session_id)
+        np.testing.assert_array_equal(original, gdal.Open(deleted['output']).ReadAsArray())
+
+
+@pytest.mark.parametrize('header, delays', [
+    ('75', [75, 75]), ('Thu, 01 Jan 1970 00:02:00 GMT', [100, 100]),
+    ('invalid', [30, 60]), (None, [30, 60]),
+])
+def test_knmi_rate_limit_before_and_after_url_lookup(tmp_path, monkeypatch, header, delays):
+    waits, requests = [], []
+    monkeypatch.setenv('KNMI_API_KEY', 'test-key')
+    monkeypatch.setattr(setup.time, 'sleep', waits.append)
+    monkeypatch.setattr(setup.time, 'time', lambda: 20)
+
+    def open_url(request, timeout):
+        requests.append(request)
+        if len(requests) in (1, 3):
+            raise HTTPError('test', 429, 'busy', {'Retry-After': header}, None)
+        if isinstance(request, str):
+            return BytesIO(b'ok')
+        return BytesIO(b'{"temporaryDownloadUrl":"https://example.test/tile"}')
+
+    monkeypatch.setattr(setup, 'urlopen', open_url)
+    entry = {'filename': 'test.tif', 'bytes': 2, 'sha256': hashlib.sha256(b'ok').hexdigest()}
+    assert Path(setup.acquire_svf(tmp_path, entry)).read_bytes() == b'ok'
+    assert waits == delays
+    assert len(requests) == 5
+
+
+def test_interrupted_transfer_reuses_completed_file(tmp_path, monkeypatch):
+    entry = {'bytes': 2, 'sha256': hashlib.sha256(b'ok').hexdigest()}
+    calls = []
+
+    class Broken(BytesIO):
+        def read(self, size):
+            if self.tell():
+                raise KeyboardInterrupt
+            return super().read(1)
+
+    def open_url(url, timeout):
+        calls.append(url)
+        return Broken(b'ok') if len(calls) == 2 else BytesIO(b'ok')
+
+    monkeypatch.setattr(setup, 'urlopen', open_url)
+    def fetch(name):
+        return setup.download(tmp_path/name, entry, lambda: name, name)
+
+    fetch('first')
+    with pytest.raises(KeyboardInterrupt):
+        fetch('second')
+    assert not (tmp_path/'second').exists()
+    assert not (tmp_path/'second.partial').exists()
+    fetch('first')
+    fetch('second')
+    assert calls == ['first', 'second', 'second']
+
+
+def test_rejects_misaligned_wind_before_downloading(tmp_path):
+    path = tmp_path/'wind/test.gpkg'
+    write_wind(path)
+    dataset = ogr.Open(str(path), 1)
+    layer = dataset.GetLayer()
+    feature = layer.GetNextFeature()
+    feature.SetField('row_id', 0)
+    layer.SetFeature(feature)
+    dataset = None
+    with pytest.raises(ValueError, match='140 x 280'):
+        setup.require_wind(path)

@@ -21,6 +21,10 @@ INPUTS = DATA_ROOT/'zeeland-tiles/inputs'    # prepared inputs, made in QGIS fol
 RUNS = DATA_ROOT/'zeeland-tiles'             # one folder per tiles run (pet.vrt, svf.vrt, ...)
 SERVER = DATA_ROOT/'server'                  # QGIS Server projects, served VRTs, styles and sessions
 
+# ---------- grid (one lattice for wind, PET zones, tiles and the 3x3 update) ----------
+CELL_W, CELL_H = 140, 280            # metres
+ORIGIN_X, ORIGIN_Y = 2000, 427350    # NW of Zeeland, RD New
+
 # ---------- source data ----------
 LGN_ARCHIVE = SOURCE/'sources/lgn2018/LGN2018.zip'
 LGN = f'/vsizip/{LGN_ARCHIVE}/LGN2018/LGN2018.tif'   # land use, only for the land mask

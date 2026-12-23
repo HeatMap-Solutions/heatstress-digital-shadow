@@ -15,6 +15,15 @@ A full-stack geospatial application for visualising and analysing urban heat str
 
 ---
 
+## Zeeland PET generation
+
+See the [PET setup and recovery guide](qgis/README.md#generate-and-publish-the-zeeland-pet-map).
+You need Docker with Compose, a writable data directory, a registered KNMI
+Open Data key, the original LGN2018 ZIP or its direct download URL, and the
+team’s 140 × 280 m Zeeland wind GeoPackage. A fresh province run needs about
+50 GB for downloads alone, plus room for derived rasters, tiles and overviews.
+Start with a small area. Keep credentials in the ignored root `.env`.
+
 ## Quick start
 
 https://github.com/jrcz-data-science-lab/heatstress-digital-shadow/wiki/1.-Setting-up-the-application
