@@ -158,7 +158,7 @@ def session(published):
 def full_recalculation(service, objects):
     """The whole test area recalculated from scratch with these objects."""
     objects = list(normalise_points(objects).values())
-    return pms.calculate_area(pms.Box(*BBOX), service.resolution, service.boundary, service.svf_source,
+    return pms.calculate_area(pms.Box(*BBOX), service.resolution, service.boundary, service.inputs,
                               objects=objects, workspace=Path(service.sessions)/'full')['pet']
 
 

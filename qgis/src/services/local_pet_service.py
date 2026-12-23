@@ -19,6 +19,7 @@ from src.utils.update_qgis_project import update_pet_layer_in_project
 from src.utils.pet_tiles import build_vrt
 from src.configs import area
 from src.services import pet_map_service as pms
+from src.services.pet_input_setup import published_inputs
 
 
 STATE_FILE = 'pet-scenario.json'
@@ -95,11 +96,12 @@ class LocalPETService:
 
         The update reads the same source data as that run, at the same resolution.
         """
+        self.baseline = baseline
         self.run = area.RUNS/Path(baseline).stem
         report = json.loads((self.run/'report.json').read_text())
         self.resolution = report['resolution_m']
-        self.svf_source = pms.svf_vrt(self.run)
-        self._boundary = ogr.Open(str(area.BOUNDARY))   # keep the data source open while the layer is used
+        self.inputs = published_inputs(self.run)
+        self._boundary = ogr.Open(str(self.inputs.boundary))   # keep the data source open while the layer is used
         self.boundary = self._boundary.GetLayer()
 
     def calculate_region(self, core, points, directory):
@@ -114,14 +116,24 @@ class LocalPETService:
         reach = core.expand(pms.HALO_M)
         affecting = [p for p in points.values() if reach.intersect(
             Bounds(p['x'], p['y'], p['x'], p['y']).expand(max(p['radius']+0.3, 3)))]
+        if not affecting:
+            # Restore exact map pixels, including edges computed without the tree halo.
+            window = RasterLayout.read(self.baseline).window(core)
+            source = gdal.Open(str(self.baseline))
+            band = source.GetRasterBand(1)
+            pet = band.ReadAsArray(*window).astype('float32')
+            pet[pet == band.GetNoDataValue()] = np.nan
+            return pet, {'restore': time.perf_counter()-started}
         box = pms.Box(core.left, core.bottom, core.right, core.top)
-        layers = pms.calculate_area(box, self.resolution, self.boundary, self.svf_source,
+        layers = pms.calculate_area(box, self.resolution, self.boundary, self.inputs,
                                     objects=affecting, workspace=directory)
         return layers['pet'], {'calculate': time.perf_counter()-started}
 
     def _signature(self, baseline):
-        files = [area.DSM, area.BOWEN, area.VEGETATION, area.BOUNDARY, area.WIND,
-                 self.svf_source, self.run/'report.json', baseline]
+        files = [self.inputs.dsm, self.inputs.bowen, self.inputs.vegetation, self.inputs.boundary,
+                 self.inputs.wind, self.inputs.svf, self.run/'report.json', baseline]
+        if (self.run/'inputs/ready.json').is_file():
+            files.append(self.run/'inputs/ready.json')
         # Detect changed inputs without hashing hundreds of MB on every save.
         return {'algorithm': ALGORITHM_VERSION, 'files': {
             str(p): [Path(p).stat().st_size, Path(p).stat().st_mtime_ns] for p in files}}

@@ -53,6 +53,9 @@ services:
       - PYTHONPATH=/usr/share/qgis/python
       - LD_LIBRARY_PATH=/usr/lib/qgis
       - DATA_PATH=/data
+      - KNMI_API_KEY
+      - PET_LGN2018_URL
+      - PET_ZEELAND_BOUNDARY_URL
       - GDAL_NUM_THREADS=ALL_CPUS
       - GDAL_CACHEMAX=512
       - CPL_NUM_CPUS=ALL_CPUS

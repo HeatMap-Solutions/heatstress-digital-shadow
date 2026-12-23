@@ -21,6 +21,7 @@ from src.configs import area
 
 SERVER = area.SERVER
 STYLE = area.STYLE
+DEFAULT_STYLE = Path(__file__).resolve().parents[1]/'assets/zeeland-pet.qml'
 SAVED_LAYERS = (
     ('svf', 'SVF_r65dn1', 'SVF (Sky View Factor)'),
     ('sun-partial', 'zeeland-sun-partial', 'Sun PET contribution'),
@@ -63,7 +64,6 @@ def served_vrt(vrt, target):
 
 
 def main(vrt):
-    app = init_qgis()
     from qgis.core import QgsProject, QgsRasterLayer
 
     project = QgsProject()
@@ -73,6 +73,7 @@ def main(vrt):
 
     # Sessions copy this project two folders deeper and only fix './' paths,
     # so the layer must point at a VRT inside data/server itself.
+    SERVER.mkdir(parents=True, exist_ok=True)
     run = Path(vrt).resolve().parent
     if not Path(vrt).is_file():
         raise SystemExit(f'PET mosaic does not exist: {vrt}')
@@ -80,9 +81,10 @@ def main(vrt):
     layer = QgsRasterLayer(str(served), 'pet-version-1')
     if not layer.isValid():
         raise SystemExit(f'QGIS cannot open {vrt}')
-    message, ok = layer.loadNamedStyle(str(STYLE))
+    style = STYLE if STYLE.is_file() else DEFAULT_STYLE
+    message, ok = layer.loadNamedStyle(str(style))
     if not ok:
-        raise SystemExit(f'Could not load {STYLE}: {message}')
+        raise SystemExit(f'Could not load {style}: {message}')
     def publish(replacement, visible):
         # Preserve the original layer slot when swapping its data source.
         previous = project.mapLayersByName(replacement.name())
@@ -121,4 +123,8 @@ def main(vrt):
 if __name__ == '__main__':
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    main(sys.argv[1])
+    app = init_qgis()
+    try:
+        main(sys.argv[1])
+    finally:
+        app.exitQgis()

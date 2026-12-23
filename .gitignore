@@ -1,2 +1,5 @@
 .DS_Store
 backend/.DS_Store
+/.env
+/data/zeeland/
+/data/zeeland-tiles/

@@ -26,7 +26,8 @@ CELL_W, CELL_H = 140, 280            # metres
 ORIGIN_X, ORIGIN_Y = 2000, 427350    # NW of Zeeland, RD New
 
 # ---------- source data ----------
-LGN = f'/vsizip/{SOURCE}/sources/lgn2018/LGN2018.zip/LGN2018/LGN2018.tif'   # land use, only for the land mask
+LGN_ARCHIVE = SOURCE/'sources/lgn2018/LGN2018.zip'
+LGN = f'/vsizip/{LGN_ARCHIVE}/LGN2018/LGN2018.tif'   # land use, only for the land mask
 DSM = SOURCE/'acquisition-20261005/elevation-dsm/native.vrt'                # AHN3 surface model, 0.5 m
 SVF_MANIFEST = SOURCE/'sources/svf-nl-3/manifest.json'                      # national sky view factor tiles
 BOUNDARY = SOURCE/'boundary/zeeland-rd.gpkg'                                # province boundary

@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Scenario grid for the 3 x 3 update, made from the wind team's GeoPackage.
 
-The 3 x 3 update (src/services/scenario_grid.py) needs the same kind of file as
-Middelburg's /data/server/wind-speed-calc.geojson: one RECTANGLE per wind cell,
-fields col_index/row_index/left/bottom/right/top, EPSG:28992, and row_index
-counting from north to south. The wind GeoPackage has the same cells, but clipped
-to land, with column_id/row_id and row_id counting from south to north. This
-script converts it; the wind values themselves are copied along as information.
+Reconstruct rectangles for inspection from the clipped wind polygons.
+Both indices count from the north-west PET lattice origin.
 
     python3 /app/tools/build_wind_grid.py        # paths from src/configs/area.py
 """
@@ -21,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.configs import area
 
 LAYER = area.WIND_LAYER
-CELL_W, CELL_H = 280, 140   # wind cell size in metres; column_id * 250 = left, row_id * 125 = bottom
+CELL_W, CELL_H = area.CELL_W, area.CELL_H
 
 
 def main(source, target):
@@ -31,18 +27,17 @@ def main(source, target):
     rows = [(f.GetField('column_id'), f.GetField('row_id'), f.GetField('u_1_2'), f.GetField('quality'))
             for f in layer]
     data = None
-    top_row = max(row for _, row, _, _ in rows)
 
     features = []
     for col, row, u, quality in rows:
-        left, bottom = col*CELL_W, row*CELL_H
-        right, top = left+CELL_W, bottom+CELL_H
+        left, top = area.ORIGIN_X + col*CELL_W, area.ORIGIN_Y - row*CELL_H
+        right, bottom = left+CELL_W, top-CELL_H
         # The rectangle's corners must match left/bottom/right/top exactly (ScenarioGrid checks this).
         ring = [[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]
         features.append({'type': 'Feature',
                          'geometry': {'type': 'Polygon', 'coordinates': [ring]},
                          'properties': {'col_index': col,
-                                        'row_index': top_row-row,   # north -> south, as ScenarioGrid expects
+                                        'row_index': row,
                                         'left': left, 'bottom': bottom, 'right': right, 'top': top,
                                         'u_1_2': u, 'quality': quality}})
 

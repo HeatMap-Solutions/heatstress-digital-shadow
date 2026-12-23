@@ -151,12 +151,12 @@ def test_flat_ground_is_in_the_sun():
     assert np.all(shade[1:-1, 1:-1] > pf.SHADOW_THRESHOLD)
 
 
-def test_hillshade_edges_have_no_data():
-    # computeEdges=False, as in the original shadow_service.py: the outer DSM pixels get no hillshade.
+def test_hillshade_edges_match_flat_interior():
+    # Adjacent tiles need valid edge pixels when the map uses zero context.
     dsm = _dsm(np.full((40, 40), 2.0))
     shade = pf.hillshade(dsm, Bounds(30000, 393730, 30020, 393750), 0.5)
-    assert np.all(np.isnan(shade[0])) and np.all(np.isnan(shade[:, -1]))
-    assert not np.any(np.isnan(shade[1:-1, 1:-1]))
+    assert np.isfinite(shade).all()
+    assert np.all(shade == shade[20, 20])
 
 
 def test_steep_slope_facing_away_from_the_sun_is_in_the_shade():
